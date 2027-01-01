@@ -6,7 +6,7 @@ import { canRepair, fairValue, kitNeedsController, kitPrice, money, ownedParts, 
 import { clock, game } from "../game/store.ts";
 import type { Slot } from "../game/types.ts";
 import type { Nav } from "./App.tsx";
-import { Deliveries, PartIcon, PartRow, SLOT_OPTIONS, Segmented, TierTag, condition, slotName, statLine } from "./bits.tsx";
+import { ControllerNote, Deliveries, PartIcon, PartRow, SLOT_OPTIONS, Segmented, TierTag, condition, slotName, statLine } from "./bits.tsx";
 
 const supplyText = (id: string) => { const cap = supplyCap(game.state, id); return cap === null ? "Unlimited" : `${supplyLeft(game.state, id)} of ${cap} left this season`; };
 
@@ -106,7 +106,7 @@ export function WorkshopPanel({ nav }: { nav: Nav }) {
   const s = game.state, owned = ownedParts(s), [target, setTarget] = useState("kraken");
   const recipe = RECIPES[MODEL[target].tier as keyof typeof RECIPES];
   const parts = s.parts.slice().sort((a, b) => MODEL[b.model].price - MODEL[a.model].price || b.cond - a.cond);
-  const junk = s.parts.filter((p) => p.cond <= 0), problems = A.buildProblems(s, A.defaultPick(s));
+  const junk = s.parts.filter((p) => p.cond <= 0), pick = A.defaultPick(s), problems = A.buildProblems(s, pick), outage = A.pickedOutage(s, pick);
   return (
     <>
       <section aria-labelledby="storage-title">
@@ -114,7 +114,7 @@ export function WorkshopPanel({ nav }: { nav: Nav }) {
         {parts.length ? (
           <ul className="rows">
             {parts.map((p) => (
-              <PartRow key={p.id} model={p.model} detail={<><strong>{slotName(p)}</strong>, {p.cond <= 0 ? <span className="bad">worn out</span> : condition(p).toLowerCase()}</>} note={`Worth about ${money(fairValue(s, p))}`}>
+              <PartRow key={p.id} model={p.model} detail={<><strong>{slotName(p)}</strong>, {p.cond <= 0 ? <span className="bad">worn out</span> : condition(p).toLowerCase()}</>} note={<>Worth about {money(fairValue(s, p))}. <ControllerNote part={p} /></>}>
                 {["inverter", "battery"].includes(MODEL[p.model].slot)
                   ? <button type="button" aria-label={`Connect ${MODEL[p.model].name}`} onClick={() => game.act((q) => A.connectSolar(q, p.id))}>Connect</button>
                   : p.cond > 0 && <button type="button" aria-label={`Fit ${MODEL[p.model].name}`} onClick={() => nav.fit(p.id)}>Fit</button>}
@@ -128,7 +128,9 @@ export function WorkshopPanel({ nav }: { nav: Nav }) {
         <Deliveries />
         <div>
           <h3>Build status</h3>
-          {problems.length ? <ul className="problems">{problems.map((p) => <li key={p.id}>{p.text}</li>)}</ul> : <p className="good">You have everything for another rig.</p>}
+          {problems.length ? <ul className="problems">{problems.map((p) => <li key={p.id}>{p.text}</li>)}</ul>
+            : outage ? <p className="warn">You have every part, but {outage.name} is offline: {outage.down.toLowerCase()}. A new rig waits for it.</p>
+            : <p className="good">You have everything for another rig.</p>}
         </div>
         <div className="button-row">
           <button type="button" onClick={nav.build}>Build a rig from storage</button>

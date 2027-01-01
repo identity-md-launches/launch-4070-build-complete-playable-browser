@@ -11,6 +11,7 @@ Worker-side checks of the delivered source and `dist/`, for the revision that ad
 - Panel prices follow the local electricity price and the season length, so the payback stays near a third of a season for roofs and half for fields whatever season is chosen. A field that is larger than the rigs can use pays back more slowly, and the offer shows that.
 - A part at 0% can be repaired, and comes back at 40% or better.
 - While the page is closed, controllers crash about a quarter as often, because nobody is there to reboot them.
+- A controller keeps its firewall, and any crash or hacker lock, while it is in storage. Time still passes for the lock, and a machine that restarts itself recovers there too. Selling it gives the firewall up.
 - Battery charge is saved for the night. It does not cover cloudy spells by day.
 
 ## Commands and results
@@ -21,15 +22,15 @@ All of these ran on the delivered source and build.
 | --- | --- |
 | `npm run build` (`tsc --noEmit`, then `vite build`) | Passed |
 | `npm ci && npm run build` in a clean copy | Passed, and `dist/` came out byte-identical |
-| `npm test` | 55 of 55 passed: 21 for the base rules, 34 for building, repair, controllers, solar, weather and migration |
-| `npm run check:browser` | 25 of 25 passed, 0 console or network errors |
+| `npm test` | 60 of 60 passed: 21 for the base rules, 39 for building, repair, controllers, solar, weather and migration |
+| `npm run check:browser` | 27 of 27 passed, 0 console or network errors |
 | `taste.mjs` design probe on `dist/` | 16 of 16 passed. It could not measure four text boxes that sit over the canvas |
-| axe-core 4 (WCAG 2.0 to 2.2 A and AA, plus best practice) | 0 violations on seven sections and the Build, Fit, Controllers and Swap controller dialogs, at 390 and 1440 |
-| Share image address | `https://miner-tycoon.imd.site/og.png` returned a PNG |
+| axe-core 4 (WCAG 2.0 to 2.2 A and AA, plus best practice) | 0 violations on seven sections and the Build, Fit, Controllers and Swap controller dialogs, at 320, 390 and 1440 |
+| Share image address | `https://miner-tycoon.imd.site/og.png` returned a PNG when the first revision was checked. The image and its address have not changed since |
 
 The browser was Chromium headless shell from Playwright. The probe was pointed at an installed Playwright release through its own setting; the script itself was unchanged. axe, screenshots and the balance runs used throwaway scripts that are not delivered.
 
-New in `npm run check:browser`: building from storage (missing parts listed, inline repair, build, log entry, new rig selected), a full place and a missing controller by name, repair at 0% and Fit in the Workshop, every stored part and delivery in the swap dialog, a controller crash with reboot and moving rigs, a rooftop kit with payback and live meter, the meter falling as clouds arrive, a first-version save, and overflow on every tab and new dialog at six widths.
+New in `npm run check:browser`: building from storage (missing parts listed, inline repair, build, log entry, new rig selected), a full place and a missing controller by name, repair at 0% and Fit in the Workshop, every stored part and delivery in the swap dialog, a controller crash with reboot and moving rigs, a rooftop kit with payback and live meter, the meter falling as clouds arrive, a first-version save, an offline controller named beside the build preview, a firewall and a hacker lock kept through storage, and overflow on every tab and new dialog at six widths.
 
 ## Balance
 
@@ -69,6 +70,18 @@ Found while reviewing this revision. Each was fixed and checked again in the fin
 | Low | `src/styles.css:13` | The grid bar used lavender, which means selected | It uses a neutral |
 | Low | `src/styles.css:161` | "Controller" touched the edges of its segment | Segments size to their words and have padding |
 | Low | `src/ui/Dialogs.tsx:295` | After time away with a crashed controller, the way to restart it was elsewhere | The summary offers "Reboot and go back" |
+
+### Second revision, after an independent review
+
+Each reported defect was reproduced on the earlier source first, then fixed and covered by a test.
+
+| Severity | Where | What was wrong | Fix and recheck |
+| --- | --- | --- | --- |
+| High | `src/game/data.ts:54` | The Tuned Server Rack crashed more often than the Stock controllers below it. The Stock Server Rack also crashed more than the cheaper Desktop Tower | 1 in 24,000 and 1 in 20,000 a second. A test requires every dearer controller to crash less at equal condition |
+| Medium | `src/game/sim.ts:101` | Storing a controller lost its paid firewall and cleared a hacker lock | Both stay with the part and come back with it. An attack in progress can no longer be dodged by storing the machine. Unit and browser tests |
+| Medium | `src/ui/Dialogs.tsx:151`, `src/ui/TradePanels.tsx:132` | The build preview and the Workshop said "ready" while the picked controller was offline | The figures are labelled "Once the controller is online", the footer names the outage and when it ends, Reboot is offered in place, and a working stored controller is picked first. Seen at 320, 390 and 1440 |
+| Medium | `src/game/events.ts:67` | Lightning, floods and eruptions lifted dead parts to 1% | Damage stops at 0%, dead parts stay dead, and the news names what was destroyed. Unit test |
+| Low | `src/styles.css:229` | The slot picker of the swap dialog was cut off at 320 | It wraps in dialogs on very narrow screens. Now part of the overflow check |
 
 ## Limitations
 

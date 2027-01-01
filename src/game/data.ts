@@ -51,8 +51,8 @@ export const MODELS: Model[] = [
   { id: "laptop", slot: "controller", tier: "rusty", name: "Old Laptop", blurb: "Missing three keys and most of its battery.", price: 35, rigs: 1, crash: 1 / 1500 },
   { id: "minipc", slot: "controller", tier: "stock", name: "Mini PC", blurb: "Small, silent and nearly always awake.", price: 150, rigs: 3, crash: 1 / 12000 },
   { id: "desktop", slot: "controller", tier: "stock", name: "Desktop Tower", blurb: "Five rigs, one power button.", price: 290, rigs: 5, crash: 1 / 16000 },
-  { id: "rack", slot: "controller", tier: "stock", name: "Server Rack", blurb: "Picks itself up after a crash.", price: 1300, rigs: 10, crash: 1 / 14000, restart: 30 },
-  { id: "rackoc", slot: "controller", tier: "overclocked", name: "Tuned Server Rack", blurb: "More rigs than the manual allows.", price: 2900, rigs: 18, crash: 1 / 12000, restart: 20 },
+  { id: "rack", slot: "controller", tier: "stock", name: "Server Rack", blurb: "Picks itself up after a crash.", price: 1300, rigs: 10, crash: 1 / 20000, restart: 30 },
+  { id: "rackoc", slot: "controller", tier: "overclocked", name: "Tuned Server Rack", blurb: "More rigs than the manual allows.", price: 2900, rigs: 18, crash: 1 / 24000, restart: 20 },
   { id: "blade", slot: "controller", tier: "rare", name: "Blade Server Rack", blurb: "Hackers bounce off it.", price: 7500, rigs: 25, crash: 1 / 40000, restart: 12, shield: true },
   { id: "hive", slot: "controller", tier: "legendary", name: "Mining OS Cluster", blurb: "Runs the whole building and sees failures coming.", price: 42000, rigs: 999, crash: 1 / 150000, restart: 5, shield: true, predicts: true },
 

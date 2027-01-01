@@ -63,7 +63,12 @@ export function triggerEvent(s: State, live: boolean, force?: EventType) {
     if (!live) expireChoice(s);
   };
   const has = (id: keyof State["protect"]) => s.protect[id] !== undefined, arrays = s.solar.arrays;
-  const hit = (p: Part | null, by: number) => { if (p) p.cond = Math.max(1, p.cond - by); };
+  const lost: string[] = [];
+  const hit = (p: Part | null, by: number) => {
+    if (!p || p.cond <= 0) return;
+    p.cond = Math.max(0, p.cond - by);
+    if (p.cond === 0) lost.push(MODEL[p.model].name);
+  };
   const site = () => [...s.solar.inverters, ...s.solar.batteries];
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
   switch (type) {
@@ -179,7 +184,7 @@ export function triggerEvent(s: State, live: boolean, force?: EventType) {
     case "fire": {
       const r = s.rigs.slice().sort((a, b) => b.temp - a.temp)[0];
       if (!r) break;
-      for (const p of rigParts(r)) p.cond = Math.max(0, p.cond - 55);
+      for (const p of rigParts(r)) hit(p, 55);
       r.downUntil = s.t + 60 * k; r.downReason = "Fire damage";
       start(40); log(s, `Mill fire: ${r.name}, your hottest rig, is badly burned.`, "bad"); break;
     }
@@ -197,6 +202,7 @@ export function triggerEvent(s: State, live: boolean, force?: EventType) {
       log(s, "Inky dropped by. Select Inky in the scene for a gift.", "good"); break;
     default: break;
   }
+  if (lost.length) log(s, `Damaged beyond use: ${lost.slice(0, 4).join(", ")}${lost.length > 4 ? ` and ${lost.length - 4} more` : ""}. Repair or replace ${lost.length > 1 ? "them" : "it"}.`, "bad");
 }
 
 /** 0 to 1: how close the household is to pulling the plug. */

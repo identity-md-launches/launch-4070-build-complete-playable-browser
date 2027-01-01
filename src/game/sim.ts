@@ -102,10 +102,20 @@ export function installController(s: State, part: Part): Controller {
   const base = MODEL[part.model].name, same = s.controllers.filter((c) => c.part.model === part.model).map((c) => c.name);
   let name = base;
   for (let i = 2; same.includes(name); i++) name = `${base} ${i}`;
-  const c: Controller = { id: s.nextId++, name, part, down: "", until: 0, firewall: false };
+  const c: Controller = { id: s.nextId++, name, part, down: part.down ?? "", until: part.until ?? 0, firewall: part.firewall ?? false };
+  delete part.down; delete part.until; delete part.firewall;
   s.controllers.push(c);
   return c;
 }
+/** Take a controller out of use. Its part remembers the firewall and any outage, so storing it neither loses nor fixes anything. */
+export function uninstallController(s: State, c: Controller): Part {
+  s.controllers = s.controllers.filter((x) => x !== c);
+  if (c.firewall) c.part.firewall = true;
+  if (c.down) { c.part.down = c.down; c.part.until = c.until; }
+  return c.part;
+}
+/** Why a controller out of use would not run rigs yet, or an empty string. Ones that restart by themselves recover in storage too. */
+export const storedOutage = (s: State, p: Part): string => (p.down && !(MODEL[p.model].restart && (p.until ?? 0) <= s.t) ? p.down : "");
 const rigCount = (n: number) => `${n} rig${n === 1 ? "" : "s"}`;
 /** Take a controller offline. It comes back by itself when its model can restart, otherwise it waits for a reboot. */
 export function dropController(s: State, c: Controller, reason: string, lockFor = 0) {

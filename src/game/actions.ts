@@ -2,7 +2,7 @@ import { ARRAYS, FIREWALL_SHARE, FRY, HOT, KITS, LOCATION, LOCATIONS, MODEL, MOD
 import { arrayPrice, arrayValue, protectPrice, roofKit, roomFor, siteValue } from "./power.ts";
 import {
   ANY_CONTROLLER, ambient, buildRig, canRepair, capacityOf, controllerOf, freeOn, freeSlot, hasEvent, installController, isProtected, isStranded, kitNeedsController, kitPrice, log,
-  makePart, mint, money, openController, ownedParts, partsValue, premium, receive, relocate, repair, repairCost, rigParts, rigStats, rigsOn, sellBlots, storePrice, supplyLeft, SOLAR_LIMIT,
+  makePart, mint, money, openController, ownedParts, partsValue, premium, receive, relocate, repair, repairCost, rigParts, rigStats, rigsOn, sellBlots, storePrice, storedOutage, supplyLeft, uninstallController, SOLAR_LIMIT,
 } from "./sim.ts";
 import type { RigStats } from "./sim.ts";
 import type { ArrayKind, Controller, LocationId, Mode, Part, ProtectId, RegionId, Rig, RigSlot, Slot, State, Tier } from "./types.ts";
@@ -93,15 +93,17 @@ export function removePart(s: State, rigId: number, slot: Slot): Result {
 
 /** `ctrl` is `c:<id>` for an installed controller or `p:<id>` for one in storage. */
 export interface BuildPick { gpu: number | null; cooler: number | null; psu: number | null; ctrl: string | null }
-const RANK = (a: Part, b: Part) => Number(b.cond > 0) - Number(a.cond > 0) || MODEL[b.model].price - MODEL[a.model].price || b.cond - a.cond;
+/** 2: works as it is. 1: a controller that is still down. 0: worn out. */
+const usable = (s: State, p: Part) => (p.cond <= 0 ? 0 : storedOutage(s, p) ? 1 : 2);
+const rank = (s: State) => (a: Part, b: Part) => usable(s, b) - usable(s, a) || MODEL[b.model].price - MODEL[a.model].price || b.cond - a.cond;
 /** Every stored part of one kind, best working part first. */
-export const storedFor = (s: State, slot: Slot) => s.parts.filter((p) => MODEL[p.model].slot === slot).sort(RANK);
-/** The best working stored part of each kind, and a controller with room. Falls back to worn parts so they can be repaired. */
+export const storedFor = (s: State, slot: Slot) => s.parts.filter((p) => MODEL[p.model].slot === slot).sort(rank(s));
+/** The best working stored part of each kind, and a controller with room that is online. Falls back to worn parts so they can be repaired. */
 export function defaultPick(s: State): BuildPick {
-  const cool = storedFor(s, "cooler")[0], open = openController(s), ctrl = storedFor(s, "controller")[0];
+  const cool = storedFor(s, "cooler")[0], open = openController(s), ctrl = storedFor(s, "controller")[0], swap = open?.down && ctrl && usable(s, ctrl) === 2;
   return {
     gpu: storedFor(s, "gpu")[0]?.id ?? null, psu: storedFor(s, "psu")[0]?.id ?? null, cooler: cool && cool.cond > 0 ? cool.id : null,
-    ctrl: open ? `c:${open.id}` : ctrl ? `p:${ctrl.id}` : null,
+    ctrl: open && !swap ? `c:${open.id}` : ctrl ? `p:${ctrl.id}` : null,
   };
 }
 const stored = (s: State, id: number | null) => s.parts.find((p) => p.id === id) ?? null;
@@ -134,7 +136,14 @@ export function buildProblems(s: State, pick: BuildPick): BuildProblem[] {
   } else list.push({ id: "controller", text: "No controller picked." });
   return list;
 }
-/** What the picked parts would do together with the power on, or null until there is a miner and a power supply. */
+/** The picked controller's crash or hacker lock, or null when it would run the new rig at once. `left` is the time until it restarts or can be rebooted. */
+export function pickedOutage(s: State, pick: BuildPick): { name: string; down: string; left: number; restarts: boolean } | null {
+  const { installed, part } = pickedController(s, pick.ctrl), p = installed?.part ?? part;
+  const down = installed ? installed.down : part ? storedOutage(s, part) : "";
+  if (!p || !down) return null;
+  return { name: installed?.name ?? MODEL[p.model].name, down, left: Math.max(0, (installed ? installed.until : part!.until ?? 0) - s.t), restarts: !!MODEL[p.model].restart };
+}
+/** What the picked parts would do together with the power on and the controller online (see `pickedOutage`), or null until there is a miner and a power supply. */
 export function buildPreview(s: State, pick: BuildPick): RigStats | null {
   const gpu = stored(s, pick.gpu), psu = stored(s, pick.psu);
   if (!gpu || !psu) return null;
@@ -185,8 +194,9 @@ export function storeController(s: State, id: number): Result {
   if (!c) return "That controller is gone.";
   const n = rigsOn(s, c).length;
   if (n) return `${c.name} still runs ${n} rig${n === 1 ? "" : "s"}. Move them first.`;
-  s.controllers = s.controllers.filter((x) => x !== c);
-  s.parts.push(c.part);
+  // Otherwise an attack could be dodged by putting the machine on a shelf
+  if (s.choice?.controller === c.id) return `Hackers are inside ${c.name}. Answer the attack first.`;
+  s.parts.push(uninstallController(s, c));
   return null;
 }
 export function reboot(s: State, id: number): Result {

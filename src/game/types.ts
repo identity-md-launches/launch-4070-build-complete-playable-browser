@@ -44,6 +44,10 @@ export interface Part {
   original?: boolean;
   /** Set once the mining OS has warned about this part. */
   warned?: boolean;
+  /** Controllers out of use keep their firewall and any crash or hacker lock here. Installing one moves these to its `Controller`. */
+  firewall?: boolean;
+  down?: string;
+  until?: number;
 }
 
 /** An installed controller. `down` holds the reason it is offline, and `until` the time it comes back by itself (0: needs a reboot). */

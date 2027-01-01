@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { MODEL, SLOT_LABEL, SLOT_PLURAL, TIERS } from "../game/data.ts";
 import { clock, game } from "../game/store.ts";
+import { storedOutage } from "../game/sim.ts";
 import type { Model, Part, Slot, Tier } from "../game/types.ts";
 import { partIcon } from "../render/sprites.ts";
 
@@ -33,6 +34,13 @@ export const statLine = (m: Model): string =>
       : `${m.cap! >= 1000 ? `${m.cap! / 1000} kW` : `${m.cap} W`}, ${Math.round(m.eff! * 100)}% efficient${m.bonus ? `, +${Math.round(m.bonus * 100)}% hash` : ""}`;
 
 export const condition = (p: Part) => (p.cond <= 0 ? "Worn out" : `${Math.max(1, Math.round(p.cond))}% condition`);
+
+/** What a stored controller carries with it: its firewall, and a crash or hacker lock that is not over yet. */
+export function ControllerNote({ part }: { part: Part }) {
+  const s = game.state, down = storedOutage(s, part), left = (part.until ?? 0) - s.t;
+  if (!down && !part.firewall) return null;
+  return <>{down && <span className="bad">{down}{left > 0 ? `, locked for ${clock(s, left)}` : ", needs a reboot"}. </span>}{part.firewall && "Firewall fitted."}</>;
+}
 
 export function PartRow({ model, title, detail, note, children }: { model: string; title?: string; detail?: ReactNode; note?: ReactNode; children?: ReactNode }) {
   const m = MODEL[model];

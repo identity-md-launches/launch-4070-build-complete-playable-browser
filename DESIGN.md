@@ -57,7 +57,7 @@ Spacing: 6px between rows, 8px between controls (`--gap`), 12px inside a group, 
 | --- | --- |
 | Default | Title, status, scene (40% of what is left), scrolling panel, bottom navigation |
 | Up to 26.5rem | Rows with two buttons drop them under the text. Rows with three buttons, and controller rows, do so at every width |
-| Up to 22rem | All row buttons drop; navigation becomes a four-column grid without icons; logo and difficulty hide |
+| Up to 22rem | All row buttons drop; navigation becomes a four-column grid without icons; segmented controls in dialogs wrap; logo and difficulty hide |
 | 48rem and up | The build screen (`.slots`) uses two columns |
 | 36rem to 56rem wide and at most 32rem tall | Scene and panel side by side; the second status row hides |
 | 56rem and up | Status joins the title bar, utilities sit at the right edge, the panel is a 24 to 30rem column with navigation on top |
@@ -80,7 +80,7 @@ Flat. Depth comes from four background steps. Only dialogs cast a shadow, over a
 | --- | --- | --- |
 | Button | `button` in `styles.css` | 44px tall. Neutral by default, `.primary` for the group's main action, `.danger` for destructive confirmation, `.icon-button` needs `aria-label`. Presses scale to 0.96. Disabled means dashed and a label such as "Sold out" |
 | `PartRow` | `bits.tsx` | Icon, name, tier, stats, note, actions. Use it for any part |
-| `Segmented` | `bits.tsx` | Native radios. Short options; more than four wrap into a grid by themselves |
+| `Segmented` | `bits.tsx` | Native radios. Short options; more than four wrap into a grid by themselves, and so does any of them in a dialog up to 22rem |
 | `Toggle` | `bits.tsx` | Native checkbox with `role="switch"`; the label describes the on state |
 | `Dialog` | `bits.tsx` | Native modal `<dialog>`: focus moves in, Escape or a backdrop click closes, focus returns to the opener. `wide` gives two-column content more room |
 | `Meter` | `bits.tsx` | Condition bar; amber below 50, red below 25. Always beside the number |
@@ -88,8 +88,9 @@ Flat. Depth comes from four background steps. Only dialogs cast a shadow, over a
 | `.facts` | `styles.css` | Label and value grid. `.facts.four` keeps four short values on one line |
 | `.plain-row` | `styles.css` | A `.row` without an icon, for panels and protection |
 | `.offer` | `styles.css` | One recommended purchase with its payback, such as the rooftop kit |
-| `.pick` | `styles.css`, `BuildDialog` in `Dialogs.tsx` | One stored part as a radio choice, with its own Repair button beside the label. Lavender border when chosen; a worn-out part cannot be chosen until it is repaired |
-| `.problems` | `styles.css`, `BuildDialog` | The list of everything that stops a build. It stays on screen and updates with each choice. `.warn` is for advice that does not block |
+| `.pick` | `styles.css`, `BuildDialog` in `Dialogs.tsx` | One stored part as a radio choice, with its own Repair or Reboot button beside the label. Lavender border when chosen; a worn-out part cannot be chosen until it is repaired |
+| `.problems` | `styles.css`, `BuildDialog` | The list of everything that stops a build. It stays on screen and updates with each choice. `.warn` is for advice that does not block, such as an offline controller; then the figures above it are headed "Once the controller is online" |
+| `ControllerNote` | `bits.tsx` | What a stored controller carries with it: an outage in `--bad`, and its firewall. Shows nothing when there is neither |
 | `PowerMeter` | `PowerPanel.tsx` | Solar, battery, grid and sold, each as label, number and bar. `compact` is the version over the scene, which opens the Power section |
 | `Deliveries` | `bits.tsx` | Parts on the way with arrival times. Shows nothing when there are none |
 | Event chip, choice card, message | `App.tsx` | Over the scene. Messages leave after 10 seconds and stay in News |

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as A from "../src/game/actions.ts";
-import { ARRAYS, LOCATIONS, MODEL, REGIONS, SEASONS, TIERS } from "../src/game/data.ts";
+import { ARRAYS, LOCATIONS, MODEL, MODELS, REGIONS, SEASONS, TIERS } from "../src/game/data.ts";
 import { resolveChoice, triggerEvent } from "../src/game/events.ts";
 import { grantFor, migrate } from "../src/game/migrate.ts";
 import { arrayPayback, averageSky, batteryCap, panelWatts, powerFlow, quarter, roofKit, sellRate, skyFactor, split } from "../src/game/power.ts";
@@ -166,6 +166,62 @@ describe("controllers", () => {
     triggerEvent(s, true, "intrusion");
     expect(s.choice).toBeNull();
     expect(isProtected({ ...s.controllers[0], firewall: false, part: makePart(s, "blade") })).toBe(true);
+  });
+  it("crashes less with every step up, at the same condition", () => {
+    const rates = MODELS.filter((m) => m.slot === "controller").sort((a, b) => a.price - b.price).map((m) => m.crash!);
+    for (let i = 1; i < rates.length; i++) expect(rates[i]).toBeLessThan(rates[i - 1]);
+    expect(MODEL.rackoc.crash).toBeLessThan(Math.min(MODEL.rack.crash!, MODEL.desktop.crash!));
+  });
+  it("keeps the firewall and any outage when a controller is stored, swapped and built with", () => {
+    const at = (s: State) => controllerOf(s, s.rigs[0])!;
+    const swapOutAndBack = (s: State) => { s.parts.push(makePart(s, "minipc")); A.fitPart(s, s.rigs[0].id, s.parts.at(-1)!.id); A.fitPart(s, s.rigs[0].id, s.parts.find((p) => p.model === "laptop")!.id); };
+    const safe = fresh();
+    A.addFirewall(safe, at(safe).id);
+    swapOutAndBack(safe);
+    expect(at(safe)).toMatchObject({ name: "Old Laptop", firewall: true, down: "" });
+    expect(at(safe).part).not.toHaveProperty("firewall");
+
+    const s = fresh();
+    triggerEvent(s, true, "intrusion"); resolveChoice(s, "risk");
+    swapOutAndBack(s);
+    expect(at(s)).toMatchObject({ down: "Hacked", until: 60 });
+    expect(A.reboot(s, at(s).id)).toMatch(/still hold it/);
+    A.fitPart(s, s.rigs[0].id, s.parts[0].id);
+    const saved = JSON.parse(JSON.stringify(s)) as State;
+    saved.nextEvent = saved.nextDrop = saved.sky.until = 1e9;
+    run(saved, 61);
+    saved.parts.push(makePart(saved, "rustbucket"), makePart(saved, "crackly"));
+    const laptop = saved.parts.find((p) => p.model === "laptop")!, pick = { ...A.defaultPick(saved), ctrl: `p:${laptop.id}` };
+    expect(A.pickedOutage(saved, pick)).toMatchObject({ down: "Hacked", left: 0, restarts: false });
+    expect(A.buildFromStorage(saved, pick)).toBeNull();
+    const back = controllerOf(saved, saved.rigs[1])!;
+    expect(rigStats(saved, saved.rigs[1]).issue).toBe("Controller offline: hacked");
+    expect(A.reboot(saved, back.id)).toBeNull();
+    expect(rigStats(saved, saved.rigs[1]).running).toBe(true);
+  });
+  it("does not let an attack be dodged by storing the controller", () => {
+    const s = fresh(), id = s.controllers[0].id;
+    triggerEvent(s, true, "intrusion");
+    s.parts.push(makePart(s, "minipc"));
+    A.fitPart(s, s.rigs[0].id, s.parts[0].id);
+    expect(A.storeController(s, id)).toMatch(/Answer the attack first/);
+    resolveChoice(s, "risk");
+    expect(s.controllers.find((c) => c.id === id)!.down).toBe("Hacked");
+    expect(A.storeController(s, id)).toBeNull();
+  });
+  it("says in the build preview when the picked controller is offline, and prefers one that is not", () => {
+    const s = garage(), pc = s.controllers[1];
+    pc.down = "Hacked"; pc.until = s.t + 60;
+    s.parts.push(makePart(s, "rustbucket"), makePart(s, "crackly"), makePart(s, "boxfan"));
+    const pick = A.defaultPick(s);
+    expect(pick.ctrl).toBe(`c:${pc.id}`);
+    expect(A.pickedOutage(s, pick)).toEqual({ name: "Desktop Tower", down: "Hacked", left: 60, restarts: false });
+    s.parts.push(makePart(s, "minipc"));
+    expect(A.defaultPick(s).ctrl).toBe(`p:${s.parts.at(-1)!.id}`);
+    expect(A.pickedOutage(s, A.defaultPick(s))).toBeNull();
+    pc.down = ""; pc.until = 0;
+    expect(A.defaultPick(s).ctrl).toBe(`c:${pc.id}`);
+    expect(A.pickedOutage(s, pick)).toBeNull();
   });
   it("warns about failures before they happen with the mining OS only", () => {
     const s = fresh();
@@ -391,6 +447,24 @@ describe("weather", () => {
     before = wear();
     triggerEvent(s, true, "lightning"); triggerEvent(s, true, "flood");
     expect(wear()).toBe(before);
+  });
+  it("never revives dead parts, and can finish off worn ones", () => {
+    for (const event of ["lightning", "flood", "eruption"] as const) {
+      const s = fresh(), r = s.rigs[0], all = [r.gpu!, r.psu!, r.cooler!, s.controllers[0].part, makePart(s, "invscrap", 0)];
+      s.solar.inverters.push(all[4]);
+      for (const p of all) p.cond = 0;
+      for (let i = 0; i < 12; i++) triggerEvent(s, true, event);
+      expect(all.map((p) => p.cond), event).toEqual([0, 0, 0, 0, 0]);
+      expect(s.log.some((l) => l.text.startsWith("Damaged beyond use"))).toBe(false);
+      s.outage = null;
+      run(s, 90);
+      expect(rigStats(s, r).running, event).toBe(false);
+    }
+    const s = fresh(), r = s.rigs[0];
+    r.psu!.cond = 5;
+    triggerEvent(s, true, "lightning");
+    expect(r.psu!.cond).toBe(0);
+    expect(s.log[0].text).toBe("Damaged beyond use: Crackly 300. Repair or replace it.");
   });
   it("pays out 80% of weather damage when insured", () => {
     const s = solar();

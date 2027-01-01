@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import * as A from "../src/game/actions.ts";
 import { buildRig, createSeason, makePart, mint } from "../src/game/sim.ts";
-import { triggerEvent } from "../src/game/events.ts";
+import { resolveChoice, triggerEvent } from "../src/game/events.ts";
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 const server = createServer(async (req, res) => {
@@ -230,6 +230,47 @@ check("build from storage: names a full place and a missing controller", async (
   const d = dialog(page, "Build a rig from storage");
   for (const text of ["4 things to fix first:", /Every rig slot is full/, /No miner in storage/, /No power supply in storage/, /No free controller capacity: 2 of 2/]) await d.getByText(text).waitFor();
 });
+check("build from storage: an offline controller is named beside the preview until it is rebooted", async () => {
+  const s = garage(), pc = s.controllers[1];
+  for (const m of ["rustbucket", "crackly", "boxfan"]) s.parts.push(makePart(s, m));
+  pc.down = "Hacked"; pc.until = s.t + 300;
+  const page = await open({ state: s });
+  await tab(page, "Workshop");
+  await page.getByText("You have every part, but Desktop Tower is offline: hacked. A new rig waits for it.").waitFor();
+  await button(page, "Build a rig from storage").click();
+  const foot = dialog(page, "Build a rig from storage").locator(".build-foot");
+  await foot.getByText("Once the controller is online:").waitFor();
+  await foot.getByText(/Desktop Tower is offline: hacked\. This rig earns nothing until it is back\. You can reboot it in \dm \d\ds\./).waitFor();
+  assert(!(await foot.getByText("Ready to build").count()), "still says ready to build");
+  const box = await foot.boundingBox();
+  assert(box.y >= 0 && box.y + box.height <= 844, "the notice is off screen");
+  // The same save once the lock has run out
+  pc.until = s.t;
+  const later = await open({ state: s });
+  await button(later, "Build a rig from storage").click();
+  const d2 = dialog(later, "Build a rig from storage"), foot2 = d2.locator(".build-foot");
+  await foot2.getByText(/Reboot it to start mining/).waitFor();
+  await d2.getByRole("button", { name: "Reboot Desktop Tower" }).click();
+  await foot2.getByText("Ready to build. It stays cool and within its power supply.").waitFor();
+  assert(!(await foot2.getByText("Once the controller is online:").count()), "label stays after the reboot");
+});
+check("controllers: a firewall and a hacker lock survive being stored and fitted again", async () => {
+  for (const hacked of [false, true]) {
+    const s = season({ cash: 10000 });
+    s.parts.push(makePart(s, "minipc"));
+    if (hacked) { triggerEvent(s, true, "intrusion"); resolveChoice(s, "risk"); }
+    const page = await open({ state: s });
+    if (!hacked) await button(page, "Firewall $20, Old Laptop").click();
+    await button(page, "Swap controller").click();
+    await dialog(page, "Swap controller").getByRole("button", { name: "Fit", exact: true }).click();
+    await tab(page, "Workshop");
+    await page.getByRole("region", { name: "Storage" }).getByText(hacked ? /Hacked, locked for/ : /Firewall fitted\./).waitFor();
+    await button(page, "Fit Old Laptop").click();
+    await button(page, "Fit to Inky Starter Rig").click();
+    await tab(page, "Rigs");
+    await page.getByRole("region", { name: "Controllers" }).getByText(hacked ? /Controller offline: hacked, \d+s left/ : "Online, behind a firewall").waitFor();
+  }
+});
 check("workshop: storage shows slots, repairs at 0%, and Fit asks which rig", async () => {
   const s = garage();
   s.parts.push(makePart(s, "tower", 0));
@@ -327,6 +368,9 @@ check("no horizontal overflow on any tab or new dialog at 320, 360, 390, 768, 10
       assert(await dialog(page, title).evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${title} overflows at ${width}`);
       await page.keyboard.press("Escape");
     }
+    await tab(page, "Rigs");
+    await button(page, "Swap controller").click();
+    assert(await dialog(page, "Swap controller").evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `Swap controller overflows at ${width}`);
     await page.context().close();
   }
 });

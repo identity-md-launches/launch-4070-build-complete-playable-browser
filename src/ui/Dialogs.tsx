@@ -2,15 +2,15 @@ import { useId, useState, type ReactNode } from "react";
 import * as A from "../game/actions.ts";
 import { FRY, HOT, LOCATION, MARKET_FEE, MODEL, MODELS, SEASONS, SLOT_LABEL } from "../game/data.ts";
 import { askRatio, canRepair, capacityOf, controllerIssue, controllerOf, freeOn, money, netWorth, partsValue, preview, rank, repairCost, rigParts, rigProfit, rigsOn, standings, storePrice, supplyLeft, totals } from "../game/sim.ts";
-import { duration, game } from "../game/store.ts";
+import { clock, duration, game } from "../game/store.ts";
 import type { Controller, Part, Rig, RigSlot, SeasonKind, Slot } from "../game/types.ts";
-import { Deliveries, Dialog, PartIcon, PartRow, Segmented, TierTag, Toggle, condition, statLine, watts } from "./bits.tsx";
+import { ControllerNote, Deliveries, Dialog, PartIcon, PartRow, Segmented, TierTag, Toggle, condition, statLine, watts } from "./bits.tsx";
 import { sellTime } from "./selltime.ts";
 
 /** What fitting a part would do to a rig, so the choice does not need a calculator. */
 function Outcome({ rig, part }: { rig: Rig; part: Part }) {
   const s = game.state, m = MODEL[part.model];
-  if (m.slot === "controller") return <>{statLine(m)}</>;
+  if (m.slot === "controller") return <>{statLine(m)}. <ControllerNote part={part} /></>;
   const x = preview(s, rig, part);
   if (!x.running) return <>{x.issue}</>;
   const heat = x.target > FRY ? "will fry" : x.target > HOT ? "will overheat" : "";
@@ -57,7 +57,7 @@ export function FitDialog({ partId, onClose, onBuild }: { partId: number; onClos
   const m = MODEL[p.model], isCtrl = m.slot === "controller", done = (e: string | null) => { if (e) setErr(e); else onClose(); };
   return (
     <Dialog title={`Fit ${m.name}`} onClose={onClose}>
-      <p className="note">{SLOT_LABEL[m.slot]}: {statLine(m)}, {condition(p).toLowerCase()}.</p>
+      <p className="note">{SLOT_LABEL[m.slot]}: {statLine(m)}, {condition(p).toLowerCase()}. <ControllerNote part={p} /></p>
       <p className="alert-line" role="alert">{err}</p>
       {isCtrl && <div className="button-row"><button type="button" className="primary" onClick={() => done(game.act((q) => A.installStored(q, p.id)))}>Install it for new rigs</button></div>}
       {s.rigs.length ? (
@@ -103,8 +103,10 @@ export function BuildDialog({ onClose, onBuilt }: { onClose: () => void; onBuilt
     ctrl: (chosen.installed && freeOn(s, chosen.installed) > 0) || chosen.part ? mine.ctrl! : auto.ctrl,
   };
   const set = (p: Partial<A.BuildPick>) => { setErr(""); setMine((m) => ({ ...m, ...p })); };
-  const problems = A.buildProblems(s, pick), x = A.buildPreview(s, pick), live = x?.running ? x : null, load = totals(s).watts, loc = LOCATION[s.location];
+  const problems = A.buildProblems(s, pick), x = A.buildPreview(s, pick), live = x?.running ? x : null, outage = A.pickedOutage(s, pick), load = totals(s).watts, loc = LOCATION[s.location];
+  const wait = outage && (outage.left > 0 ? `${outage.restarts ? "It is back in" : "You can reboot it in"} ${clock(s, outage.left)}.` : "Reboot it to start mining.");
   const warnings = live ? [
+    outage ? `${outage.name} is offline: ${outage.down.toLowerCase()}. This rig earns nothing until it is back. ${wait}` : "",
     live.target > FRY ? `It will fry itself at ${Math.round(live.target)}°C. Pick stronger cooling.` : live.target > HOT ? `It will overheat at ${Math.round(live.target)}°C. Pick stronger cooling.` : "",
     live.overloaded ? `The power supply is overloaded at ${Math.round(live.load * 100)}%. Pick a bigger one.` : "",
     load + live.watts > loc.breaker ? `Total load would be ${watts(load + live.watts)}, over the ${watts(loc.breaker)} breaker here.` : "",
@@ -114,7 +116,7 @@ export function BuildDialog({ onClose, onBuilt }: { onClose: () => void; onBuilt
   );
   const build = () => { const e = game.act((q) => A.buildFromStorage(q, pick), "buy"); if (e) setErr(e); else onBuilt(game.state.rigs.at(-1)!.id); };
   const spare = [...A.storedFor(s, "inverter"), ...A.storedFor(s, "battery")], ctrls = A.storedFor(s, "controller");
-  const words = (p: Part) => <>{p.cond <= 0 ? <span className="bad">Worn out</span> : condition(p)}. {statLine(MODEL[p.model])}</>;
+  const words = (p: Part) => <>{p.cond <= 0 ? <span className="bad">Worn out</span> : condition(p)}. {statLine(MODEL[p.model])}{MODEL[p.model].slot === "controller" && <>. <ControllerNote part={p} /></>}</>;
   const title = (p: Part) => <>{MODEL[p.model].name} <TierTag tier={MODEL[p.model].tier} /></>;
   const profit = live ? rigProfit(s, live) : 0;
   return (
@@ -136,7 +138,7 @@ export function BuildDialog({ onClose, onBuilt }: { onClose: () => void; onBuilt
           <ul className="rows">
             {s.controllers.map((c) => {
               const full = freeOn(s, c) <= 0;
-              return <PickCard key={c.id} name={`${group}-ctrl`} checked={pick.ctrl === `c:${c.id}`} disabled={full || c.part.cond <= 0} onPick={() => set({ ctrl: `c:${c.id}` })} model={c.part.model} title={<>{c.name} <span className="note">Installed</span></>} detail={<>{controllerLoad(c)}{full ? ", full" : ""}. {controllerIssue(c)}</>}>{c.part.cond <= 0 && fix(c.part, full ? {} : { ctrl: `c:${c.id}` })}</PickCard>;
+              return <PickCard key={c.id} name={`${group}-ctrl`} checked={pick.ctrl === `c:${c.id}`} disabled={full || c.part.cond <= 0} onPick={() => set({ ctrl: `c:${c.id}` })} model={c.part.model} title={<>{c.name} <span className="note">Installed</span></>} detail={<>{controllerLoad(c)}{full ? ", full" : ""}. {controllerIssue(c)}</>}>{c.part.cond <= 0 && fix(c.part, full ? {} : { ctrl: `c:${c.id}` })}{A.canReboot(s, c) && <button type="button" aria-label={`Reboot ${c.name}`} onClick={() => setErr(game.act((q) => A.reboot(q, c.id)) ?? "")}>Reboot</button>}</PickCard>;
             })}
             {ctrls.map((p) => <PickCard key={p.id} name={`${group}-ctrl`} checked={pick.ctrl === `p:${p.id}`} onPick={() => set({ ctrl: `p:${p.id}` })} model={p.model} title={title(p)} detail={words(p)}>{fix(p, { ctrl: `p:${p.id}` })}</PickCard>)}
           </ul>
@@ -146,6 +148,7 @@ export function BuildDialog({ onClose, onBuilt }: { onClose: () => void; onBuilt
       {spare.length > 0 && <section><h3>Inverters and batteries</h3><p className="note">These are not part of a rig. Connect them under Power.</p><ul className="rows">{spare.map((p) => <PartRow key={p.id} model={p.model} detail={`${SLOT_LABEL[MODEL[p.model].slot]}, ${condition(p).toLowerCase()}`}>{fix(p, {})}</PartRow>)}</ul></section>}
       <Deliveries />
       <div className="sticky-action build-foot">
+        {live && outage && <p className="warn">Once the controller is online:</p>}
         <dl className="facts four" aria-label="What this rig would do">
           <div><dt>Hashrate</dt><dd>{live ? `${live.hash.toFixed(live.hash < 100 ? 1 : 0)} MH/s` : "–"}</dd></div>
           <div><dt>Profit</dt><dd className={!live ? "" : profit < 0 ? "bad" : "good"}>{live ? `${money(profit)}/s` : "–"}</dd></div>

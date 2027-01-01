@@ -54,8 +54,8 @@ Results for the delivered build:
 | Check | Result |
 | --- | --- |
 | `npm run build` (runs `tsc --noEmit` first) | Passed |
-| `npm test` | 55 of 55 passed |
-| `npm run check:browser` | 25 of 25 passed, no console or network errors |
+| `npm test` | 60 of 60 passed |
+| `npm run check:browser` | 27 of 27 passed, no console or network errors |
 | `taste@1` design probe | 16 of 16 passed |
 
 The full record, with findings and limitations, is in [docs/VALIDATION.md](docs/VALIDATION.md). The design system is in [DESIGN.md](DESIGN.md).
