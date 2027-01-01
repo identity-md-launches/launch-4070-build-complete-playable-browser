@@ -6,7 +6,7 @@ Describes the implemented source. Styles live in `src/styles.css`, shared compon
 
 A dense but readable game interface for short, frequent visits. The isometric pixel-art room is the hero; the interface around it is dark, flat and quiet so the room and the numbers stand out. Violet marks what you can act on or have selected. Green, red and amber report state, always next to words.
 
-Hierarchy, on every screen: status line, scene, then one panel. The panel shows one of six sections (Rigs, Store, Market, Workshop, Places, Ranking), each a stack of titled groups.
+Hierarchy, on every screen: status line, scene, then one panel. The panel shows one of seven sections (Rigs, Store, Market, Workshop, Power, Places, Ranking), each a stack of titled groups.
 
 ## Colors
 
@@ -24,11 +24,12 @@ Custom properties on `:root`. Primitives (`--ink-*`, `--violet-*`, `--green-300`
 | `--accent-text`, `--focus` | `#b9a2ff` | Selection marks, current section icon, chart line, focus ring |
 | `--good`, `--bad`, `--warn` | `#74e5a8`, `#ff8f9b`, `#ffc653` | Profit and success, loss and heat, attention |
 | `--bad-solid` | `#b3203a` | Fill of a destructive confirmation |
+| `--power-solar`, `--power-battery`, `--power-grid`, `--power-sold` | `#ffc653`, `#74e5a8`, `#bdb5d1`, `#7adcec` | Bars of the power meter only, each under its label and number |
 | `--tier-rusty` to `--tier-legendary` | `#d9a57c`, `#c9bfe6`, `#c08bff`, `#7adcec`, `#ffc653` | Tier name labels only |
 
 Contrast computed from these values (WCAG 2): text on panel 16.4, muted on panel 9.2, muted on row 8.4, white on accent 6.0, good on panel 11.7, bad on panel 8.3, Overclocked label on row 6.6, focus ring on panel 8.4. The ring is 2.8 against the accent fill, so it sits 2px outside the button, on the panel.
 
-Scene colours are separate, in `src/render/`: violet and lavender rooms, near-black shadows, and one highlight per tier. `#7132f5` and `#b9a2ff` recur in Inky, the miner's hoodie and the tidy hardware; brown marks worn-out gear, teal marks Rare, and orange and gold mark Legendary.
+Scene colours are separate, in `src/render/`: violet and lavender rooms, near-black shadows, and one highlight per tier. `#7132f5` and `#b9a2ff` recur in Inky, the miner's hoodie and the tidy hardware; brown marks worn-out gear, teal marks Rare, and orange and gold mark Legendary. Solar panels are deep blue with pale grid lines; dirt and snow are painted over them in proportion to how much light they block.
 
 ## Typography
 
@@ -55,16 +56,19 @@ Spacing: 6px between rows, 8px between controls (`--gap`), 12px inside a group, 
 | Condition | Layout |
 | --- | --- |
 | Default | Title, status, scene (40% of what is left), scrolling panel, bottom navigation |
-| Up to 26.5rem | Rows with two buttons drop them under the text |
-| Up to 22rem | All row buttons drop; navigation becomes three by two; logo and difficulty hide |
+| Up to 26.5rem | Rows with two buttons drop them under the text. Rows with three buttons, and controller rows, do so at every width |
+| Up to 22rem | All row buttons drop; navigation becomes a four-column grid without icons; logo and difficulty hide |
+| 48rem and up | The build screen (`.slots`) uses two columns |
 | 36rem to 56rem wide and at most 32rem tall | Scene and panel side by side; the second status row hides |
 | 56rem and up | Status joins the title bar, utilities sit at the right edge, the panel is a 24 to 30rem column with navigation on top |
 
-The page itself does not scroll above 34rem of height; the panel does. Day and difficulty are also in Ranking, so nothing is lost when they hide. Checked in a browser at 320, 390, 768, 844 by 390, 1024 and 1440.
+The page itself does not scroll above 34rem of height; the panel does. Day and difficulty are also in Ranking, so nothing is lost when they hide. Overflow is checked in a browser at 320, 360, 390, 768, 1024 and 1440. The sideways phone layout was viewed at 844 by 390 and 667 by 375.
+
+Once panels are fitted, the compact meter sits at the top of the scene. Below 56rem the scene keeps 64px clear there (`Scene.inset`), so the meter never covers the roof.
 
 ## Elevation & Depth
 
-Flat. Depth comes from four background steps. Only dialogs cast a shadow, over a dimmed backdrop. Things floating on the scene (event chips, choices, messages, zoom) use solid `--bg-page` rather than a shadow. No surface has both a border and a shadow; the selected segment uses a 2px inset lavender line.
+Flat. Depth comes from four background steps. Only dialogs cast a shadow, over a dimmed backdrop. Things floating on the scene (event chips, choices, messages, zoom) use solid `--bg-page` rather than a shadow. No surface has both a border and a shadow; the selected segment uses a 2px inset lavender line. The foot of the build screen stays in view on a solid panel background with a 1px `--line` above it.
 
 ## Shapes
 
@@ -76,19 +80,26 @@ Flat. Depth comes from four background steps. Only dialogs cast a shadow, over a
 | --- | --- | --- |
 | Button | `button` in `styles.css` | 44px tall. Neutral by default, `.primary` for the group's main action, `.danger` for destructive confirmation, `.icon-button` needs `aria-label`. Presses scale to 0.96. Disabled means dashed and a label such as "Sold out" |
 | `PartRow` | `bits.tsx` | Icon, name, tier, stats, note, actions. Use it for any part |
-| `Segmented` | `bits.tsx` | Native radios. Two to four short options |
+| `Segmented` | `bits.tsx` | Native radios. Short options; more than four wrap into a grid by themselves |
 | `Toggle` | `bits.tsx` | Native checkbox with `role="switch"`; the label describes the on state |
-| `Dialog` | `bits.tsx` | Native modal `<dialog>`: focus moves in, Escape or a backdrop click closes, focus returns to the opener |
+| `Dialog` | `bits.tsx` | Native modal `<dialog>`: focus moves in, Escape or a backdrop click closes, focus returns to the opener. `wide` gives two-column content more room |
 | `Meter` | `bits.tsx` | Condition bar; amber below 50, red below 25. Always beside the number |
 | `.choices` | `styles.css` | Radio cards for places, regions and seasons |
-| `.facts` | `styles.css` | Label and value grid |
+| `.facts` | `styles.css` | Label and value grid. `.facts.four` keeps four short values on one line |
+| `.plain-row` | `styles.css` | A `.row` without an icon, for panels and protection |
+| `.offer` | `styles.css` | One recommended purchase with its payback, such as the rooftop kit |
+| `.pick` | `styles.css`, `BuildDialog` in `Dialogs.tsx` | One stored part as a radio choice, with its own Repair button beside the label. Lavender border when chosen; a worn-out part cannot be chosen until it is repaired |
+| `.problems` | `styles.css`, `BuildDialog` | The list of everything that stops a build. It stays on screen and updates with each choice. `.warn` is for advice that does not block |
+| `PowerMeter` | `PowerPanel.tsx` | Solar, battery, grid and sold, each as label, number and bar. `compact` is the version over the scene, which opens the Power section |
+| `Deliveries` | `bits.tsx` | Parts on the way with arrival times. Shows nothing when there are none |
 | Event chip, choice card, message | `App.tsx` | Over the scene. Messages leave after 10 seconds and stay in News |
-| `rigSprite`, `partIcon` | `src/render/sprites.ts` | Draw a rig from its fitted parts, or one part as an icon |
+| `rigSprite`, `controllerSprite`, `partIcon` | `src/render/sprites.ts` | Draw a rig from its fitted parts, a controller, or one part as an icon |
+| `roofPix`, `yardPix`, `cloudSprite` | `src/render/solar.ts` | Roof panels, panel rows and fields outside the room, and the clouds that drift over them |
 | `Scene` | `src/render/scene.ts` | Canvas with whole-number pixel scaling, drag to pan, buttons or wheel to zoom |
 
-Errors appear where the action happened: in the dialog that caused them, or as a message over the scene. Empty lists say what belongs there and offer the next step.
+Errors appear where the action happened: in the dialog that caused them, or as a message over the scene. Empty lists say what belongs there and offer the next step. An accessible name starts with the words on the button and then adds the item ("Repair $10, Rustbucket 580").
 
-Motion: controls transition colour and scale for 120ms. The scene animates fans, lights, sparks, the red heat pulse and the walking miner. It starts still under `prefers-reduced-motion`, and Settings can turn it on or off. Every animated state also has text.
+Motion: controls transition colour and scale for 120ms. The scene animates fans, lights, sparks, the red heat pulse, the walking miner, clouds, rain, hail and snow. Meter bars ease for 250ms, and not at all under `prefers-reduced-motion`. It starts still under `prefers-reduced-motion`, and Settings can turn it on or off. Every animated state also has text.
 
 ## Do's and Don'ts
 
@@ -97,7 +108,8 @@ Motion: controls transition colour and scale for 120ms. The scene animates fans,
 - Do keep Pixelify Sans for `h1` and `h2`; use DM Sans for numbers.
 - Do draw new art with `Pix` in whole pixels, lit from the upper left like `box`.
 - Don't put a row inside another filled card.
-- Don't use lavender for static text. It means selected or interactive.
+- Don't use lavender for static text or for data. It means selected or interactive; grid power is the neutral `--power-grid`.
+- Don't hide why something is blocked. List every reason beside the button, as the build screen does.
 - Don't imply rivals are real people.
 
-To add a section: add it to `TABS` in `App.tsx`, add an icon path in `bits.tsx`, and return `<section aria-labelledby>` groups with an `h2`, using `.rows`, `.facts` and `.button-row`. To add a part: add it to `MODELS` in `src/game/data.ts` and draw it in `sprites.ts`; supply, store, market and crafting pick it up.
+To add a section: add it to `TABS` in `App.tsx`, add an icon path in `bits.tsx`, and return `<section aria-labelledby>` groups with an `h2`, using `.rows`, `.facts` and `.button-row`. To add a part: add it to `MODELS` in `src/game/data.ts` and draw it in `sprites.ts`; supply, store, market, crafting, storage and the build screen pick it up. Its `slot` is one of miner (`gpu`), cooling (`cooler`), power supply (`psu`), `controller`, `inverter` or `battery`. Weather protection is a line in `PROTECTION` in the same file.

@@ -3,11 +3,13 @@ import * as A from "../game/actions.ts";
 import { LOCATION, LOCATIONS, REGION, REGIONS, SEASONS } from "../game/data.ts";
 import { breakLabel } from "./format.ts";
 import { money, nextHalving, rentAmount, reward, seasonDay, standings, totals } from "../game/sim.ts";
+import { siteValue } from "../game/power.ts";
 import { familyMood } from "../game/events.ts";
 import { clock, game } from "../game/store.ts";
 import type { LocationId, RegionId } from "../game/types.ts";
 import type { Nav } from "./App.tsx";
-import { Meter, Toggle } from "./bits.tsx";
+import { Meter } from "./bits.tsx";
+import { Insurance } from "./PowerPanel.tsx";
 
 export function PlacesPanel({ nav }: { nav: Nav }) {
   const s = game.state, loc = LOCATION[s.location], here = LOCATIONS.indexOf(loc);
@@ -27,7 +29,7 @@ export function PlacesPanel({ nav }: { nav: Nav }) {
           {s.location === "bedroom" && <div><dt>Family patience</dt><dd className="cond"><Meter value={100 - mood * 100} label={`${Math.round(100 - mood * 100)}% patience left`} /> {mood > 0.7 ? "Running out" : mood > 0.4 ? "Tested" : "Fine"}</dd></div>}
         </dl>
         {s.arrears > 0 && <p className="alert-line">You owe {money(s.arrears)}. Miss {3 - s.missed} more and you are evicted.</p>}
-        {s.location === "warehouse" && <Toggle checked={s.insured} onChange={() => game.act(A.toggleInsurance)} label="Theft insurance" hint={`Pays full value after a break-in. Adds ${money(loc.rent * 0.12)} to rent.`} />}
+        {s.location !== "bedroom" && <Insurance />}
       </section>
       <section aria-labelledby="move-title">
         <h2 id="move-title">Move your operation</h2>
@@ -39,6 +41,7 @@ export function PlacesPanel({ nav }: { nav: Nav }) {
                 <span className="row-title">{l.name}{l.id === s.location && <span className="good"> You are here</span>}</span>
                 <span className="row-detail">{l.slots} rigs, {l.rent ? `${money(l.rent)} every 5 days` : "no rent"}, power at {Math.round(l.power * 100)}%{l.deposit ? `, ${money(l.deposit)} deposit` : ""}</span>
                 <span className="row-detail">{l.perk}. {l.risk}.</span>
+                <span className="row-detail">Solar: {l.solar.roof ? `${l.solar.roof} rooftop panels` : `${l.solar.row} panel rows and ${l.solar.field} solar field${l.solar.field > 1 ? "s" : ""}`}</span>
               </span>
             </label>
           ))}
@@ -48,12 +51,13 @@ export function PlacesPanel({ nav }: { nav: Nav }) {
             {REGIONS.map((r) => (
               <label key={r.id}>
                 <input type="radio" name="region" value={r.id} checked={region === r.id} onChange={() => setRegion(r.id)} />
-                <span className="choice-body"><span className="row-title">{r.name}</span><span className="row-detail">{r.good}. {r.bad}.</span></span>
+                <span className="choice-body"><span className="row-title">{r.name}</span><span className="row-detail">{r.good}. {r.bad}.</span><span className="row-detail">Sun {Math.round(r.sun * 100)}%, {Math.round(r.sun * r.winter * 100)}% in winter. {r.sell ? `Grid buys surplus at ${Math.round(r.sell * 100)}% of the day rate` : "No sell-back"}.</span></span>
               </label>
             ))}
           </fieldset>
         )}
         {!same && breakLabel(s) && <p className="alert-line">{breakLabel(s)}</p>}
+        {!same && siteValue(s) > 0 && <p className="note">Panels and weather protection stay behind and sell for {money(siteValue(s))}, already counted in the price. Inverters, batteries and controllers come along.</p>}
         {!same && lost > 0 && <p className="alert-line">{lost} rig{lost > 1 ? "s" : ""} will not fit and will be taken apart into storage.</p>}
         <div className="sticky-action"><button type="button" className="primary" onClick={() => { if (!game.act((q) => A.move(q, place, reg), "buy")) nav.scene(); }}>
           {same ? "You are already here" : cost < 0 ? `Move and get ${money(-cost)} back` : `Move here for ${money(cost)}`}

@@ -7,7 +7,8 @@ import type { EventType, State } from "../src/game/types.ts";
 
 const fresh = (kind: State["kind"] = "test", players = 100) => createSeason(kind, 1, players, 1234, 0);
 const run = (s: State, secs: number, dt = 1) => { for (let t = 0; t < secs && !s.ended; t += dt) step(s, dt); };
-const quiet = (s: State) => { s.nextEvent = Infinity; s.nextDrop = Infinity; return s; };
+/** No random events, drops or weather, and a controller that never crashes, so a test only sees what it did itself. */
+const quiet = (s: State) => { s.nextEvent = Infinity; s.nextDrop = Infinity; s.sky.until = Infinity; s.controllers.push({ id: 99999, name: "Test cluster", part: makePart(s, "hive"), down: "", until: 0, firewall: true }); for (const q of s.rigs) q.ctrl = 99999; return s; };
 
 describe("season start", () => {
   it("gives everyone the same starter rig and cash", () => {
@@ -121,7 +122,8 @@ describe("market", () => {
     A.sellRig(s, s.rigs[0].id, 9999);
     A.cancelListing(s, s.listings.find((l) => l.mine)!.id);
     expect(s.rigs[0].name).toBe("Inky Starter Rig");
-    expect(ownedParts(s)).toHaveLength(3);
+    expect(ownedParts(s)).toHaveLength(4);
+    expect(s.rigs[0].ctrl).toBe(s.controllers[0].id);
   });
 });
 

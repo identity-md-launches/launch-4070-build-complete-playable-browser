@@ -1,61 +1,74 @@
 # Validation record
 
-Worker-side checks of the delivered source and `dist/`. They are not an independent certification.
+Worker-side checks of the delivered source and `dist/`, for the revision that adds building from storage, controllers, solar power and weather. They are not an independent certification.
 
 ## Scope and assumptions
 
-- Reviewed: the one-page game, all six sections, and every dialog, in the production export.
-- The brief allows simulated competitors when the platform is single-player. A static export is, so rivals, difficulty, store supply and the market are simulated in the browser, and the interface says so.
-- The in-game coin is called "blots". The brief rules out a token, so it exists only as a game number.
-- Added beyond the brief: a 30-minute sprint season for practice, a 50, 100 or 200 miner choice that scales supply caps, auto-repair for time away, and a free hand-me-down rig if a player runs out of everything.
-- "Fast parts" in Neon City is a 10% store discount and Overclocked drops that stay open longer, because shipping is already instant outside Tundra.
+- Reviewed: the one-page game, its seven sections, and the new or changed dialogs, in the production export. The Settings, New season and Help dialogs kept their layout and were last checked with axe in the first version.
+- The patch mentioned for building from storage was not in the workspace, so that part was written from the description.
+- This is still a single-player static export. Rivals, difficulty, store supply and the market are simulated in the browser, and the interface says so.
+- Controllers, inverters and batteries follow the same tiers and supply caps as other parts. Panels are fixtures with no tier; each place has a limited amount of room for them.
+- Panel prices follow the local electricity price and the season length, so the payback stays near a third of a season for roofs and half for fields whatever season is chosen. A field that is larger than the rigs can use pays back more slowly, and the offer shows that.
+- A part at 0% can be repaired, and comes back at 40% or better.
+- While the page is closed, controllers crash about a quarter as often, because nobody is there to reboot them.
+- Battery charge is saved for the night. It does not cover cloudy spells by day.
 
 ## Commands and results
+
+All of these ran on the delivered source and build.
 
 | Command | Result |
 | --- | --- |
 | `npm run build` (`tsc --noEmit`, then `vite build`) | Passed |
-| `npm ci && npm run build` in a clean copy | Passed. The final source rebuilt in that copy gives a byte-identical `dist/` |
-| `npm test` | 21 of 21 passed |
-| `npm run check:browser` | 17 of 17 passed, 0 console or network errors |
-| `taste.mjs` design probe on `dist/` | 16 of 16 passed |
-| axe-core 4 (WCAG 2.0 to 2.2 A and AA, plus best practice) | 0 violations on six sections at 390 and 1440, and on Settings, New season and Help at 390 |
-| Random-input soak: four sprint seasons, 35 seconds each | About 1,800 inputs, 0 errors, no bad numbers in the text, about 60 frames a second with 90 rigs in headless Chromium |
+| `npm ci && npm run build` in a clean copy | Passed, and `dist/` came out byte-identical |
+| `npm test` | 55 of 55 passed: 21 for the base rules, 34 for building, repair, controllers, solar, weather and migration |
+| `npm run check:browser` | 25 of 25 passed, 0 console or network errors |
+| `taste.mjs` design probe on `dist/` | 16 of 16 passed. It could not measure four text boxes that sit over the canvas |
+| axe-core 4 (WCAG 2.0 to 2.2 A and AA, plus best practice) | 0 violations on seven sections and the Build, Fit, Controllers and Swap controller dialogs, at 390 and 1440 |
+| Share image address | `https://miner-tycoon.imd.site/og.png` returned a PNG |
 
-The browser was Chromium headless shell from Playwright. The probe asks for a different browser build than the one installed, so a small launcher outside the delivery pointed it at the installed one. The probe script itself was unchanged. axe, the soak and the balance runs used throwaway scripts that are not delivered.
+The browser was Chromium headless shell from Playwright. The probe was pointed at an installed Playwright release through its own setting; the script itself was unchanged. axe, screenshots and the balance runs used throwaway scripts that are not delivered.
 
-`npm run check:browser` covers: the first screen at 390, all five opening moves (two of them end to end into a sale or an upgrade), buying a rig, saving and reloading, dialog keyboard use and focus return, price validation, market buying and filtering, moving, crafting, event choices, breaker reset, Inky, a timed drop, selecting a rig in the scene, holding and selling blots, an hour away, the end of a season and the reset, overflow on every section at five widths, reduced motion, and opening `dist/index.html` from disk.
+New in `npm run check:browser`: building from storage (missing parts listed, inline repair, build, log entry, new rig selected), a full place and a missing controller by name, repair at 0% and Fit in the Workshop, every stored part and delivery in the swap dialog, a controller crash with reboot and moving rigs, a rooftop kit with payback and live meter, the meter falling as clouds arrive, a first-version save, and overflow on every tab and new dialog at six widths.
 
 ## Balance
 
-A scripted player that acts every ten simulated seconds went from bedroom to garage in 5 to 11 minutes, to a business space in about half an hour, a warehouse in about an hour and a data center in about three and a half. It finished first in the full-day seasons tried (about $1.8M; the best rival reached about $1.5M in a run where the player did nothing, under slightly earlier rival tuning) and between 6th and 8th in the final sprint tuning. A player who never touches the starter rig finishes near the bottom. These are a few seeds, not a tuning study, and no person has played a full day.
+| Check | Result |
+| --- | --- |
+| Payback quoted at the start of a season | Roof kit 0.36 of a season, panel rows 0.36 to 0.37, solar field 0.48 |
+| Payback in a simulated full season, garage roof | A unit test requires between 0.24 and 0.42 |
+| The same scripted player on both versions, three seeds, to the garage | 7 to 9 minutes in both |
+| The same, to the business space | 41 to 54 minutes before, 50 to 67 now |
+| A player who never touches the page | Finishes last. The laptop crashes early and waits for a reboot nearly all day |
+
+That scripted player is crude and runs out of money later in both versions. These are a few seeds, not a tuning study, and no person has played a full day.
 
 ## Better Interface coverage
 
 | Domain | Status | Evidence |
 | --- | --- | --- |
-| Accessibility | Checked | axe, keyboard walk of dialogs, names and roles, live message region, reduced motion, 320px reflow. Not verified: a screen reader, native 200% zoom, forced colours |
-| Layout | Checked | Screenshots at 320, 390, 844 by 390, 1024 and 1440; overflow at 768 too. Not verified: right-to-left, translated text |
-| Writing | Checked | All labels, errors, empty states and dialogs read in place |
-| Typography | Checked | Rendered sizes and weights from the probe, wrapping in screenshots |
-| Colors | Checked | Probe and axe contrast, plus token pairs computed in DESIGN.md. Not verified: text contrast over the moving scene beyond its solid backing |
-| UI | Checked | Focus, press, disabled and selected states |
+| Accessibility | Checked | axe, keyboard use of dialogs, names and roles, live messages, reduced motion, 320px reflow. Not verified: a screen reader, native 200% zoom, forced colours |
+| Layout | Checked | Screenshots at 320, 390, 440, 1024 and 1440, and sideways at 844 by 390 and 667 by 375; overflow at six widths. Not verified: right-to-left, translated text |
+| Writing | Checked | New labels, errors, empty states and estimates read in place |
+| Typography | Checked | Sizes and weights from the probe, wrapping in screenshots |
+| Colors | Checked | Probe and axe contrast. Not verified: text over the moving scene beyond its solid backing |
+| UI | Checked | Selected, disabled, worn-out, offline and empty states in screenshots; focus return in the browser check |
 
 ## Findings and fixes
 
+Found while reviewing this revision. Each was fixed and checked again in the final build.
+
 | Severity | Where | What was wrong | Fix and recheck |
 | --- | --- | --- | --- |
-| High | `src/game/data.ts:128` | Goals gave Overclocked and Rare parts, which the brief limits to drops, events, crafting and the market | Goals now pay cash, scrap or a Legendary. Unit tests pass |
-| High | `src/game/sim.ts:285` | Rivals bought every listing independently, so reselling store stock could out-earn mining | Your listings share one pool of buyers. Unit test added |
-| Medium | `src/ui/App.tsx:117` | The blot controls pushed the fifth opening move below the fold at 390 | Hidden until the first move. Browser check covers it |
-| Medium | `src/ui/Dialogs.tsx:19` | Choosing a part meant comparing raw heat and watt numbers | Each option shows earnings, temperature and overload for that rig |
-| Medium | `src/styles.css:9` | Input borders measured 1.9:1 against the panel | New field border colour, above 3:1 |
-| Medium | `src/styles.css:128` | The selected segment relied on a faint fill | Added a lavender line under it |
-| Medium | `src/styles.css:204` | On a phone held sideways the controls fell below the screen | Scene and panel sit side by side |
-| Medium | `src/styles.css:149` | The sticky move button covered text behind it | It has a solid backing and margins |
-| Low | `src/styles.css:25` | "first" rendered with an unreadable ligature in the display face | Ligatures off for headings |
-| Low | `src/render/scene.ts:61` | A one-pixel gap ran down the room corner | Wall extended by a pixel |
-| Low | `src/render/sprites.ts:156` | Large coolers hid the unique Legendary art | Those coolers are drawn behind the body |
+| High | `src/game/power.ts:94` | Batteries emptied during cloudy daytime and had nothing left for the night | They discharge only at night. Unit tests pass |
+| High | `src/styles.css:154` | The Build button was cut off at the bottom of its dialog | The sticky foot now meets the dialog edge. Seen at 320, 390 and 1440 |
+| Medium | `src/render/scene.ts:126` | On phones the meter covered the roof panels it reports on | The scene keeps room for it |
+| Medium | `src/ui/TradePanels.tsx:120`, `src/ui/RigsPanel.tsx:106`, `src/ui/PowerPanel.tsx:135` | Spoken names of some buttons did not start with their visible words, which breaks voice control | Names start with the visible text. axe reports 0 |
+| Medium | `src/styles.css:212` | Two buttons squeezed a controller's details into a narrow column | Buttons sit under the text |
+| Medium | `src/styles.css:37` | "Controller offline" in a detail line stayed grey | Status colour now applies. The words were already there |
+| Low | `src/styles.css:13` | The grid bar used lavender, which means selected | It uses a neutral |
+| Low | `src/styles.css:161` | "Controller" touched the edges of its segment | Segments size to their words and have padding |
+| Low | `src/ui/Dialogs.tsx:295` | After time away with a crashed controller, the way to restart it was elsewhere | The summary offers "Reboot and go back" |
 
 ## Limitations
 
@@ -63,8 +76,9 @@ A scripted player that acts every ten simulated seconds went from bedroom to gar
 - Saves live in one browser. Clearing site data ends the season, and playing in two tabs at once lets the last tab win. A player can edit their own save or clock.
 - Tested in Chromium only. Safari, Firefox and physical phones were not available.
 - Sound was not listened to.
-- The scene itself responds to pointer input only. Every rig, Inky and the breaker also have ordinary buttons for keyboard use.
-- `og:image` is a relative path because the public address is not known yet. Some services need an absolute one after hosting.
+- Migration was tested with saves built to the first version's format, not with a real player's save.
+- The scene itself responds to pointer input only. Everything in it also has ordinary buttons.
+- `og:image` is an absolute address on miner-tycoon.imd.site, as sharing services need. Hosting elsewhere means changing it in `index.html`. All other addresses are relative.
 
 ## Completion
 

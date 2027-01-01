@@ -2,10 +2,11 @@ import { useSyncExternalStore } from "react";
 import { play } from "../audio.ts";
 import type { Result } from "./actions.ts";
 import { SEASONS } from "./data.ts";
+import { migrate } from "./migrate.ts";
 import { createSeason, netWorth, rank, standings, step } from "./sim.ts";
 import type { SeasonKind, SeasonResult, State } from "./types.ts";
 
-const SAVE = "miner-tycoon:season", PAST = "miner-tycoon:results", PREFS = "miner-tycoon:prefs";
+const SAVE = "miner-tycoon:season", BACKUP = "miner-tycoon:season-v1", PAST = "miner-tycoon:results", PREFS = "miner-tycoon:prefs";
 
 export interface Away { seconds: number; cash: number; worth: number; lines: string[] }
 export interface Prefs { sound: boolean; motion: boolean }
@@ -15,8 +16,11 @@ const write = (key: string, value: unknown) => { try { localStorage.setItem(key,
 
 // Infinity does not survive JSON, so player listings come back with `until: null`.
 function load(): State {
-  const s = read<State>(SAVE);
-  if (!s || s.v !== 1 || !Array.isArray(s.rigs) || !Array.isArray(s.rivals)) return createSeason("test", 1);
+  const saved = read<State>(SAVE);
+  // Keep the untouched original next to the upgraded save
+  if (saved?.v === 1) write(BACKUP, saved);
+  const s = migrate(saved);
+  if (!s) return createSeason("test", 1);
   for (const l of s.listings) if (l.until === null) l.until = Infinity;
   return s;
 }

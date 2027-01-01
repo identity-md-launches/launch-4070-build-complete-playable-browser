@@ -60,6 +60,40 @@ function drawCooler(p: Pix, id: string, f: number, on: boolean) {
   }
 }
 
+/** Controllers, drawn with their front to the lower left. */
+function drawController(p: Pix, id: string, f: number, on: boolean) {
+  const led = (i: number) => (on ? ((f + i * 2) % 8 < 5 ? LED_ON : "#2c6b48") : "#ff5a68"), screen = on ? "#b9a2ff" : "#2a2438";
+  if (id === "laptop") {
+    p.box(1, 5, 0, 13, 8, 1, "#8d8069"); p.T(3, 7, 2, 9, 4, "#4a4657");
+    p.L(1, 5, 2, 13, 9, "#6b6354"); p.L(2, 5, 3, 11, 7, screen); if (on) { p.L(3, 5, 7, 5, 1, "#7132f5"); p.L(3, 5, 5, 3 + (f % 4), 1, "#7132f5"); } else p.L(5, 5, 6, 4, 1, "#ff5a68");
+    p.L(9, 5, 3, 1, 3, "#ffffff");
+  } else if (id === "minipc") { p.box(2, 3, 0, 11, 11, 5, "#a59cc4"); p.L(3, 14, 2, 1, 1, led(0)); p.L(8, 14, 2, 3, 1, "#4b4462"); p.T(5, 6, 6, 5, 5, "#8f86ad"); }
+  else if (id === "desktop") { p.box(3, 2, 0, 8, 12, 17, "#6d6484"); p.L(4, 14, 12, 6, 2, "#2a2438"); p.L(4, 14, 9, 6, 1, "#2a2438"); p.L(5, 14, 3, 1, 1, led(0)); p.L(8, 14, 3, 1, 1, led(2)); p.R(11, 4, 5, 8, 8, on ? "#7132f5" : "#4b4462"); }
+  else if (id === "hive") {
+    p.box(0, 1, 0, 16, 13, 30, "#4a2fa8"); p.L(1, 14, 2, 14, 26, "#1d1430");
+    for (let i = 0; i < 12; i++) p.L(2 + (i % 4) * 3 + (Math.floor(i / 4) % 2), 14, 5 + Math.floor(i / 4) * 8, 2, 4, on ? ((f + i) % 8 < 4 ? "#ffc653" : "#8f5bff") : "#3a3548");
+    p.T(3, 4, 31, 10, 7, "#ffc653"); p.L(0, 14, 29, 16, 1, "#ffc653"); p.R(16, 1, 29, 13, 1, "#c08a24");
+  } else {
+    const body = id === "blade" ? "#26566a" : id === "rackoc" ? "#2b2638" : "#4b4462", trim = id === "blade" ? "#62d5e6" : id === "rackoc" ? "#e07bff" : "#b9a2ff";
+    p.box(1, 2, 0, 14, 12, 28, body); p.L(2, 14, 2, 12, 24, INK);
+    for (let i = 0; i < 6; i++) { p.L(3, 14, 3 + i * 4, 10, 2, shade(body, 1.25)); p.L(4, 14, 4 + i * 4, 1, 1, led(i)); p.L(10, 14, 4 + i * 4, 2, 1, on ? trim : "#3a3548"); }
+    p.T(3, 4, 29, 10, 8, shade(body, 1.2));
+  }
+}
+function drawSolarPart(p: Pix, id: string) {
+  const inv: Record<string, [string, string, number]> = { invscrap: ["#8d8069", "#c08a5e", 14], inv5: ["#cfcbe0", "#7132f5", 17], inv20: ["#a59cc4", "#7132f5", 22], inv40: ["#2b2638", "#e07bff", 24], inv90: ["#26566a", "#62d5e6", 26], helios: ["#ffc653", "#fff6d0", 27] };
+  const bat: Record<string, [string, string, number, number]> = { batlead: ["#6b4c30", "#c08a5e", 1, 11], batwall: ["#e7e1f7", "#74e5a8", 1, 20], batbank: ["#8e8aa0", "#74e5a8", 2, 18], batoc: ["#2b2638", "#e07bff", 2, 22], batrare: ["#26566a", "#62d5e6", 2, 26], jar: ["#ffc653", "#7132f5", 1, 26] };
+  if (inv[id]) {
+    const [c, trim, h] = inv[id];
+    p.box(4, 5, 0, 15, 7, h, c); p.L(6, 12, h - 8, 11, 5, INK); p.L(7, 12, h - 6, 3, 1, LED_ON); p.L(11, 12, h - 5, 4, 1, trim); p.L(6, 12, 2, 11, 1, trim);
+    for (let i = 0; i < 3; i++) p.L(7 + i * 3, 12, 4, 1, 2, shade(c, 0.5));
+    if (id === "helios") for (const [x, y] of [[-10, -32], [-3, -36], [5, -37], [13, -34]]) p.dot(p.ox + x, p.oy + y, "#ffc653", 2, 4);
+  } else {
+    const [c, trim, n, h] = bat[id];
+    for (let i = 0; i < n; i++) { const x = 3 + i * 9; p.box(x, 4, 0, n === 1 ? 15 : 8, 9, h, c); const w = n === 1 ? 11 : 4; for (let k = 0; k < 3; k++) p.L(x + 2, 13, 3 + k * Math.floor((h - 5) / 3), w, 2, k < 2 ? trim : shade(c, 0.5)); p.box(x + 2, 7, h, 2, 2, 2, trim); }
+  }
+}
+
 function openFrame(p: Pix, metal: string, bent = false) {
   p.box(0, 0, 0, 24, 14, 3, shade(metal, 0.8));
   p.box(0, 0, 3, 2, 2, 27, metal); p.box(22, 0, 3, 2, 2, 27, metal);
@@ -166,6 +200,17 @@ export function rigSprite(gpu: string | null, cooler: string | null, psu: string
   return p.cv;
 }
 
+export const CTRL_OX = 15, CTRL_OY = 34;
+/** An installed controller standing on the floor. A dead one loses its lights. */
+export function controllerSprite(model: string, on: boolean, f: number): HTMLCanvasElement {
+  const key = `ctrl:${model}|${on ? f : "off"}`, hit = cache.get(key);
+  if (hit) return hit;
+  const p = new Pix(34, 52, CTRL_OX, CTRL_OY);
+  drawController(p, model, f, on);
+  cache.set(key, p.cv);
+  return p.cv;
+}
+
 /** Store and storage icon for a single part. */
 export function partIcon(model: string): HTMLCanvasElement {
   const key = `icon:${model}`, hit = cache.get(key);
@@ -188,7 +233,9 @@ export function partIcon(model: string): HTMLCanvasElement {
     if (model === "frostbite") { full.box(5, 3, 0, 14, 8, 26, "#2b3a52"); }
     if (model === "immersion") full.box(4, 3, 3, 16, 8, 16, "#7132f5");
     drawCooler(full, model, 1, true);
-  } else drawPsu(full, model, 1, true);
+  } else if (m.slot === "controller") drawController(full, model, 1, true);
+  else if (m.slot === "inverter" || m.slot === "battery") drawSolarPart(full, model);
+  else drawPsu(full, model, 1, true);
   // Trim to content and centre it on a 40 by 40 tile.
   const d = full.g.getImageData(0, 0, RIG_W, RIG_H).data;
   let x0 = 99, y0 = 99, x1 = 0, y1 = 0;

@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
+import * as A from "../src/game/actions.ts";
 import { buildRig, createSeason, makePart, mint } from "../src/game/sim.ts";
 import { triggerEvent } from "../src/game/events.ts";
 
@@ -38,7 +39,7 @@ const tab = (page, name) => page.getByRole("navigation").getByRole("button", { n
 const button = (page, name) => page.getByRole("button", { name });
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
 /** A calm season: no random events, so a check only sees what it did itself. */
-const season = (over = {}) => { const s = createSeason("test", 1, 100, 77, Date.now()); s.nextEvent = s.nextDrop = 1e9; s.legendaryDrops = 2; s.openingDone = true; delete s.savedAt; return Object.assign(s, over); };
+const season = (over = {}) => { const s = createSeason("test", 1, 100, 77, Date.now()); s.nextEvent = s.nextDrop = 1e9; s.legendaryDrops = 2; s.openingDone = true; s.sky.until = 1e9; for (const c of s.controllers) c.part.original = true; delete s.savedAt; return Object.assign(s, over); };
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
 
@@ -62,7 +63,7 @@ check("overclock opening raises hashrate and survives a reload", async () => {
 check("buying a kit spends cash, adds a second rig and meets the first goal", async () => {
   const page = await open();
   await tab(page, "Store");
-  await button(page, "Buy $119").click();
+  await button(page, "Buy $152").click();
   await tab(page, "Rigs");
   await page.getByText("2 of 2 slots").waitFor();
   const s = await saved(page);
@@ -126,7 +127,7 @@ check("workshop: crafting explains what is missing, then crafts and scraps", asy
   s.parts.push(mint(s, "hyperink"), mint(s, "turbine"), makePart(s, "boxfan", 0));
   const page = await open({ state: s });
   await tab(page, "Workshop");
-  await button(page, /^Scrap Zip-tied Box Fan/).click();
+  await button(page, /^Scrap.*Zip-tied Box Fan/).click();
   await button(page, "Craft Kraken ASIC").click();
   await page.waitForTimeout(200);
   assert((await saved(page)).parts.map((p) => p.model).join() === "kraken", "craft failed");
@@ -185,13 +186,146 @@ check("a season that ends shows the result and resets everyone for the next", as
   await tab(page, "Ranking");
   await page.getByText(/^Season 1, test season: number/).waitFor();
 });
-check("no horizontal overflow on any tab at 320, 390, 768, 1024 and 1440", async () => {
-  for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
-    const page = await open({ width, height, state: season() });
-    for (const name of ["Rigs", "Store", "Market", "Workshop", "Places", "Ranking"]) {
+/** A garage at midday with three spare controller slots and some money. */
+const garage = (over = {}) => {
+  const s = season({ location: "garage", cash: 20000, t: 156, ...over });
+  s.parts.push(makePart(s, "desktop")); A.installStored(s, s.parts[0].id);
+  for (let i = 0; i < 2; i++) buildRig(s, [makePart(s, "lav60"), makePart(s, "tower"), makePart(s, "bronze")]);
+  return s;
+};
+const dialog = (page, name) => page.getByRole("dialog", { name });
+const meter = async (page, name) => Number((await page.locator(".power-meter.compact > div").filter({ hasText: name }).locator("dd").innerText()).replace(/[^0-9.]/g, ""));
+
+check("build from storage: lists what is missing, repairs worn parts inline, then builds, logs and selects the rig", async () => {
+  const s = garage();
+  s.parts.push(makePart(s, "rustbucket", 0), makePart(s, "crackly", 0), makePart(s, "boxfan", 70));
+  const page = await open({ state: s });
+  await button(page, "Build a rig from storage").click();
+  const d = dialog(page, "Build a rig from storage");
+  await d.getByText("2 things to fix first:").waitFor();
+  await d.getByText(/Your only stored miner is worn out/).waitFor();
+  assert(await d.getByRole("button", { name: "Build this rig" }).isDisabled(), "build is enabled with worn parts");
+  await d.getByRole("button", { name: /^Repair.*Rustbucket 580/ }).click();
+  await d.getByText("One thing to fix first:").waitFor();
+  await d.getByRole("button", { name: /^Repair.*Crackly 300/ }).click();
+  await d.getByText(/Ready to build|overheat/).waitFor();
+  const facts = () => d.locator(".facts.four").innerText(), before = await facts();
+  await d.getByRole("radio", { name: /No cooling/ }).check();
+  await d.getByText(/It will fry itself/).waitFor();
+  assert((await facts()) !== before, "preview did not change with the parts");
+  await d.getByRole("radio", { name: /Zip-tied Box Fan/ }).check();
+  await d.getByRole("button", { name: "Build this rig" }).click();
+  await page.getByRole("heading", { level: 2, name: "Rig 4" }).waitFor();
+  const after = await saved(page);
+  assert(after.rigs.length === 4 && after.parts.length === 0 && after.log.some((l) => l.text.startsWith("Built Rig 4: Rustbucket 580")), "rig not built or logged");
+  await page.getByRole("list").getByText(/^Built Rig 4/).first().waitFor();
+});
+check("build from storage: names a full place and a missing controller", async () => {
+  const s = season();
+  buildRig(s, [makePart(s, "rustbucket"), makePart(s, "crackly"), makePart(s, "laptop")]);
+  const page = await open({ state: s });
+  await tab(page, "Workshop");
+  await page.getByText("Every rig slot is full: 2 of 2 used.").waitFor();
+  await button(page, "Build a rig from storage").click();
+  const d = dialog(page, "Build a rig from storage");
+  for (const text of ["4 things to fix first:", /Every rig slot is full/, /No miner in storage/, /No power supply in storage/, /No free controller capacity: 2 of 2/]) await d.getByText(text).waitFor();
+});
+check("workshop: storage shows slots, repairs at 0%, and Fit asks which rig", async () => {
+  const s = garage();
+  s.parts.push(makePart(s, "tower", 0));
+  const page = await open({ state: s });
+  await tab(page, "Workshop");
+  const row = page.getByRole("region", { name: "Storage" }).getByRole("listitem").filter({ hasText: "Twin Tower Fans" });
+  await row.getByText("Cooling").waitFor();
+  assert(!(await row.getByRole("button", { name: /^Fit/ }).count()), "a worn-out part offers Fit");
+  await row.getByRole("button", { name: /^Repair/ }).click();
+  await row.getByRole("button", { name: /^Fit/ }).click();
+  await dialog(page, "Fit Twin Tower Fans").getByRole("button", { name: "Fit to Inky Starter Rig" }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  const after = await saved(page);
+  assert(after.rigs[0].cooler.model === "tower" && after.parts[0].model === "boxfan", "part did not reach the chosen rig");
+});
+check("swap dialog lists every stored part and what is on the way", async () => {
+  const s = garage({ region: "tundra" });
+  for (let i = 0; i < 12; i++) s.parts.push(makePart(s, "boxfan", 50 + i));
+  s.deliveries.push({ id: 7000, parts: [makePart(s, "loop")], kit: false, eta: s.t + 90 });
+  const page = await open({ state: s });
+  await button(page, "Swap cooling").click();
+  const d = dialog(page, "Swap cooling");
+  assert((await d.getByRole("button", { name: "Fit", exact: true }).count()) === 12, "stored parts are cut off");
+  await d.getByText(/Liquid Loop, arrives in 1m/).waitFor();
+});
+check("controllers: a crash shows on the scene, reboots, and rigs move between controllers", async () => {
+  const s = garage();
+  s.controllers[0].down = "Crashed";
+  const page = await open({ state: s });
+  await page.getByText("Old Laptop offline: crashed").waitFor();
+  await page.getByText("Controller offline: crashed").first().waitFor();
+  await page.getByRole("list", { name: "Weather and active events" }).getByRole("button", { name: "Reboot" }).click();
+  await page.getByText("Old Laptop offline: crashed").waitFor({ state: "detached" });
+  await button(page, "Move rigs between controllers").click();
+  await page.getByRole("combobox", { name: "Inky Starter Rig" }).selectOption({ label: "Desktop Tower" });
+  await button(page, "Done").click();
+  const row = page.getByRole("region", { name: "Controllers" }).getByRole("listitem");
+  await row.filter({ hasText: "Desktop Tower" }).getByText("Runs 3 of 5 rigs: Inky Starter Rig, Rig 2, Rig 3").waitFor();
+  await button(page, "Store it, Old Laptop").click();
+  await row.filter({ hasText: "Desktop Tower" }).getByRole("button", { name: /^Firewall/ }).click();
+  const after = await saved(page);
+  assert(after.controllers.length === 1 && after.controllers[0].firewall && after.parts.some((p) => p.model === "laptop"), "controller changes not saved");
+});
+check("solar: a rooftop kit shows payback, starts the live meter and lowers the bill", async () => {
+  const page = await open({ state: garage() });
+  await tab(page, "Power");
+  assert(!(await page.locator(".power-meter.compact").count()), "meter shows before there is solar");
+  await page.getByText(/pays back in about .*, 3\d% of a season/).first().waitFor();
+  await button(page, /^Fit the kit for/).click();
+  await page.waitForTimeout(600);
+  assert((await meter(page, "Solar")) > 200, "no solar output at midday");
+  await button(page, /^Buy.*Forklift Battery/).click();
+  await button(page, /^Fit for.*hail mesh/).click();
+  const after = await saved(page);
+  assert(after.solar.arrays.length === 8 && after.solar.inverters.length === 1 && after.solar.batteries.length === 1 && after.protect.mesh > 0 && after.solar.saved > 0, "solar setup not saved");
+});
+check("weather: the meter drops while clouds roll in", async () => {
+  const s = garage();
+  A.buyRoofKit(s);
+  s.sky = { type: "storm", until: 1e9, cover: 0 };
+  const page = await open({ state: s }), start = await meter(page, "Solar");
+  await page.waitForTimeout(3000);
+  const mid = await meter(page, "Solar");
+  await page.waitForTimeout(9000);
+  const end = await meter(page, "Solar");
+  assert(start > mid && mid > end && end < start * 0.25, `meter went ${start}, ${mid}, ${end}`);
+});
+check("a version 1 save keeps its progress and every rig gets a controller", async () => {
+  const s = garage({ cash: 7777, scrap: 42, goals: ["upgrade", "garage"] });
+  s.v = 1;
+  for (const k of ["controllers", "solar", "protect", "sky"]) delete s[k];
+  for (const r of s.rigs) delete r.ctrl;
+  const page = await open({ state: s });
+  await page.getByText(/Every rig now needs a controller. Yours are connected to: Mini PC/).first().waitFor();
+  const after = await saved(page);
+  assert(after.v === 2 && after.cash > 7700 && after.scrap === 42 && after.rigs.length === 3 && after.goals.includes("garage"), "progress lost");
+  assert(after.rigs.every((r) => after.controllers.some((c) => c.id === r.ctrl)), "a rig has no controller");
+  assert(await page.evaluate(() => JSON.parse(localStorage.getItem("miner-tycoon:season-v1")).v === 1), "original save not kept");
+});
+check("no horizontal overflow on any tab or new dialog at 320, 360, 390, 768, 1024 and 1440", async () => {
+  for (const [width, height] of [[320, 640], [360, 740], [390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
+    const s = garage();
+    A.buyRoofKit(s); A.buySolarPart(s, "batwall");
+    for (const a of s.solar.arrays) { a.dirt = 0.5; a.cond = 60; }
+    for (const m of ["hashboard", "gold", "loop", "minipc", "inv5", "batbank"]) s.parts.push(makePart(s, m, 0), makePart(s, m, 55));
+    const page = await open({ width, height, state: s });
+    for (const name of ["Rigs", "Store", "Market", "Workshop", "Power", "Places", "Ranking"]) {
       await tab(page, name);
       const wide = await page.evaluate(() => [document.documentElement, document.querySelector(".panel")].filter((e) => e.scrollWidth > e.clientWidth + 1).length);
       assert(!wide, `${name} overflows at ${width}`);
+    }
+    await tab(page, "Workshop");
+    for (const [opener, title] of [["Build a rig from storage", "Build a rig from storage"], ["Fit Violet Hashboard", "Fit Violet Hashboard"]]) {
+      await button(page, opener).first().click();
+      assert(await dialog(page, title).evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${title} overflows at ${width}`);
+      await page.keyboard.press("Escape");
     }
     await page.context().close();
   }

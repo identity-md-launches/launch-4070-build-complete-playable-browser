@@ -1,9 +1,10 @@
 import { HOT, LOCATION, MODEL, MODELS, REGION, SEASONS } from "./data.ts";
-import { ambient, award, completeGoal, isNight, log, mint, money, pick, range, rigParts, rigStats, rnd, supplyLeft, totals } from "./sim.ts";
-import type { EventType, State } from "./types.ts";
+import { quarter, setSky, withInsurance } from "./power.ts";
+import { ambient, award, completeGoal, controllerOf, dropController, isNight, isProtected, log, mint, money, pick, range, rigParts, rigStats, rnd, supplyLeft, totals } from "./sim.ts";
+import type { EventType, Part, State } from "./types.ts";
 
 export const EVENT_INFO: Record<EventType, { name: string; effect: string; good?: boolean }> = {
-  heatwave: { name: "Heatwave", effect: "Every rig runs 14°C hotter" },
+  heatwave: { name: "Heatwave", effect: "Every rig runs 14°C hotter and panels lose 25%" },
   gridfail: { name: "Grid failure", effect: "No power until the grid is back" },
   halving: { name: "Halving day", effect: "Block rewards were cut in half" },
   bull: { name: "Bull run", effect: "Blot price is surging", good: true },
@@ -23,10 +24,15 @@ export const EVENT_INFO: Record<EventType, { name: string; effect: string; good?
   raid: { name: "Raid", effect: "The basement is being searched" },
   fire: { name: "Mill fire", effect: "A rig caught fire" },
   eruption: { name: "Eruption", effect: "Ash is damaging every rig" },
-  blizzard: { name: "Blizzard", effect: "Deliveries are delayed" },
+  blizzard: { name: "Blizzard", effect: "Deliveries are delayed and snow covers panels" },
+  hail: { name: "Hail", effect: "Hail is cracking unprotected panels" },
+  lightning: { name: "Lightning", effect: "Lightning fries unprotected gear" },
+  snow: { name: "Snow", effect: "Snow is covering the panels" },
+  intrusion: { name: "Hacker attack", effect: "Hackers are after an unprotected controller" },
 };
 
 export function triggerEvent(s: State, live: boolean, force?: EventType) {
+  const open = (c: State["controllers"][number]) => !isProtected(c) && !c.down && c.part.cond > 0 && s.rigs.some((r) => r.ctrl === c.id);
   const bag: [EventType, number][] = [
     ["heatwave", 13], ["bull", 9], ["crash", 9], ["tariff", 6], ["shortage", 6], ["recall", 5], ["powerdeal", 7], ["inky", 6],
     ["hack", s.blots * s.price > 60 ? 9 : 0],
@@ -40,23 +46,58 @@ export function triggerEvent(s: State, live: boolean, force?: EventType) {
     ["fire", s.region === "mill" ? 5 + 2 * s.rigs.filter((r) => r.temp > HOT).length : 0],
     ["eruption", s.region === "volcano" ? 8 : 0],
     ["blizzard", s.region === "tundra" ? 8 : 0],
+    ["snow", quarter(s) === 3 && s.solar.arrays.length && (s.region === "hometown" || s.region === "mill") ? 4 : 0],
+    ["intrusion", s.t > 900 && s.controllers.some(open) ? 5 : 0],
   ];
   let type = force;
   if (!type) {
-    const open = bag.filter(([t]) => !s.active.some((e) => e.type === t));
-    let roll = rnd(s) * open.reduce((a, [, w]) => a + w, 0);
-    type = open[open.length - 1][0];
-    for (const [t, w] of open) { roll -= w; if (roll <= 0 && w > 0) { type = t; break; } }
+    const ready = bag.filter(([t]) => !s.active.some((e) => e.type === t));
+    let roll = rnd(s) * ready.reduce((a, [, w]) => a + w, 0);
+    type = ready[ready.length - 1][0];
+    for (const [t, w] of ready) { roll -= w; if (roll <= 0 && w > 0) { type = t; break; } }
   }
   const k = SEASONS[s.kind].events;
   const start = (secs: number, model?: string) => s.active.push({ type: type!, until: s.t + secs * k, model });
-  const ask = (title: string, body: string, options: { id: string; label: string }[], extra: { model?: string; cost?: number } = {}) => {
+  const ask = (title: string, body: string, options: { id: string; label: string }[], extra: { model?: string; cost?: number; controller?: number } = {}) => {
     s.choice = { type: type!, title, body, options, until: s.t + 40 * k, ...extra };
     if (!live) expireChoice(s);
   };
+  const has = (id: keyof State["protect"]) => s.protect[id] !== undefined, arrays = s.solar.arrays;
+  const hit = (p: Part | null, by: number) => { if (p) p.cond = Math.max(1, p.cond - by); };
+  const site = () => [...s.solar.inverters, ...s.solar.batteries];
+  const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
   switch (type) {
     case "heatwave":
-      start(85); log(s, "Heatwave: every rig runs 14°C hotter. Overclocked rigs can fry.", "bad"); break;
+      start(85); log(s, `Heatwave: every rig runs 14°C hotter${arrays.length ? " and panels lose a quarter of their output" : ""}. Overclocked rigs can fry.`, "bad"); break;
+    case "hail": {
+      setSky(s, "storm", 45); start(40);
+      if (!arrays.length) { log(s, "Hail: it is loud on the roof, but you have no panels to crack."); break; }
+      if (has("mesh")) { log(s, "Hail: the mesh kept every panel whole.", "good"); break; }
+      const paid = withInsurance(s, () => { for (const a of arrays) a.cond = Math.max(0, a.cond - range(s, 10, 32)); });
+      log(s, `Hail cracked your panels. Average condition is ${Math.round(arrays.reduce((a, x) => a + x.cond, 0) / arrays.length)}%.${paid}`, "bad"); break;
+    }
+    case "lightning": {
+      setSky(s, "storm", 45); start(25);
+      if (has("surge")) { log(s, "Lightning struck. The surge protectors took the hit.", "good"); break; }
+      const live = s.rigs.slice().sort((a, b) => a.slot - b.slot), struck = live.length ? [...new Set([pick(s, live), pick(s, live)])] : [];
+      const paid = withInsurance(s, () => {
+        for (const r of struck) { hit(r.psu, range(s, 18, 32)); hit(r.gpu, 8); hit(controllerOf(s, r)?.part ?? null, range(s, 10, 20)); r.downUntil = s.t + 45 * k; r.downReason = "Struck by lightning"; }
+        for (const p of s.solar.inverters) hit(p, range(s, 20, 40));
+      });
+      log(s, `Lightning fried ${struck.length ? struck.map((r) => r.name).join(" and ") : "the wiring"}${s.solar.inverters.length ? " and your inverter" : ""}.${paid}`, "bad"); break;
+    }
+    case "snow":
+      start(70);
+      for (const a of arrays) a.snow = Math.max(a.snow, 0.9);
+      log(s, !arrays.length ? "Snow is falling." : has("tilt") ? "Snow: the tilt mounts are shedding it." : `Snow covers your panels.${has("robot") ? " The cleaning robot is on it." : " Clean them to get power back."}`, arrays.length && !has("tilt") && !has("robot") ? "bad" : "info"); break;
+    case "intrusion": {
+      const list = s.controllers.filter(open);
+      if (!list.length) { log(s, "Hackers scanned your controllers and found nothing open.", "good"); break; }
+      const c = pick(s, list), n = s.rigs.filter((r) => r.ctrl === c.id).length, cost = Math.round(15 + MODEL[c.part.model].price * 0.15);
+      ask(`Hackers are inside ${c.name}`, `It runs ${plural(n, "rig")}. Pay to clean it now, or lose it while they hold it. A firewall stops this.`,
+        [{ id: "pay", label: `Clean it for ${money(cost)}` }, { id: "risk", label: "Let it go down" }], { cost, controller: c.id });
+      break;
+    }
     case "bull":
       s.shock += range(s, 0.4, 0.75); start(100); log(s, "Bull run: the blot price is climbing fast.", "good"); break;
     case "crash":
@@ -116,12 +157,19 @@ export function triggerEvent(s: State, live: boolean, force?: EventType) {
       break;
     }
     case "flood": {
-      const hit = s.rigs.filter(() => rnd(s) < 0.4);
-      for (const r of hit) { for (const p of rigParts(r)) p.cond = Math.max(1, p.cond - 18); r.downUntil = s.t + 60 * k; r.downReason = "Drying out"; }
-      start(60); log(s, `Flood: ${hit.length} rigs are drying out and lost condition.`, "bad"); break;
+      if (has("racks")) { start(60); log(s, "Flood: the water ran under your raised racks. Nothing got wet.", "good"); break; }
+      const wet = s.rigs.filter(() => rnd(s) < 0.4);
+      const paid = withInsurance(s, () => {
+        for (const r of wet) { for (const p of rigParts(r)) hit(p, 18); r.downUntil = s.t + 60 * k; r.downReason = "Drying out"; }
+        for (const c of s.controllers) if (rnd(s) < 0.3) hit(c.part, 15);
+        if (!has("enclosure")) for (const p of site()) hit(p, 20);
+      });
+      start(60); log(s, `Flood: ${plural(wet.length, "rig")} drying out with lost condition.${paid}`, "bad"); break;
     }
     case "sandstorm":
-      start(80); log(s, "Sandstorm: parts wear three times faster until it passes.", "bad"); break;
+      start(80);
+      for (const a of arrays) a.dirt = Math.min(0.9, a.dirt + 0.45);
+      log(s, `Sandstorm: ${has("enclosure") ? "the enclosures keep most of it out" : "parts wear three times faster until it passes"}.${arrays.length ? (has("robot") ? " The cleaning robot is clearing your panels." : " Your panels are buried until you clean them.") : ""}`, "bad"); break;
     case "raid": {
       const cost = Math.max(100, Math.round(s.cash * 0.12));
       ask("The basement is being raided", "Pay the fine, or shut down and hide until they leave.",
@@ -136,12 +184,14 @@ export function triggerEvent(s: State, live: boolean, force?: EventType) {
       start(40); log(s, `Mill fire: ${r.name}, your hottest rig, is badly burned.`, "bad"); break;
     }
     case "eruption":
-      for (const r of s.rigs) for (const p of rigParts(r)) p.cond = Math.max(1, p.cond - 14);
+      for (const r of s.rigs) for (const p of rigParts(r)) hit(p, has("enclosure") ? 4 : 14);
+      for (const a of arrays) a.dirt = Math.min(0.9, a.dirt + 0.3);
       s.outage = { type: "eruption", reason: "Eruption", until: s.t + 35 * k };
       start(35); log(s, "Eruption: every rig lost condition and power is out.", "bad"); break;
     case "blizzard":
       for (const d of s.deliveries) d.eta += 120 * k;
-      start(120); log(s, "Blizzard: deliveries take two minutes longer.", "bad"); break;
+      for (const a of arrays) a.snow = Math.max(a.snow, 0.9);
+      start(120); log(s, `Blizzard: deliveries take two minutes longer.${arrays.length ? (has("tilt") || has("robot") ? " Your panels are clearing themselves." : " Snow covers your panels until you clean them.") : ""}`, "bad"); break;
     case "inky":
       s.inky = { until: s.t + 45 * k, x: rnd(s), legendary: false };
       log(s, "Inky dropped by. Select Inky in the scene for a gift.", "good"); break;
@@ -199,6 +249,13 @@ export function resolveChoice(s: State, id: string): string | null {
       if (pays) log(s, "Fine paid. The rigs keep running.");
       else { s.outage = { type: "raid", reason: "Hiding from a raid", until: s.t + 70 * k }; log(s, "Lights off, rigs off, nobody home.", "bad"); }
       break;
+    case "intrusion": {
+      const target = s.controllers.find((x) => x.id === c.controller);
+      if (!target) break;
+      if (pays) log(s, `${target.name} is clean. Its rigs never stopped.`, "good");
+      else dropController(s, target, "Hacked", 60 * k);
+      break;
+    }
     default: break;
   }
   return null;

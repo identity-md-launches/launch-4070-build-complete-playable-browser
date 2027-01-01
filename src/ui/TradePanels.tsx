@@ -2,17 +2,16 @@ import { useState } from "react";
 import { sellTime } from "./selltime.ts";
 import * as A from "../game/actions.ts";
 import { GOALS, KITS, MARKET_FEE, MODEL, MODELS, RECIPES, SLOT_LABEL, TIERS } from "../game/data.ts";
-import { fairValue, kitPrice, money, ownedParts, partsValue, storePrice, supplyCap, supplyLeft } from "../game/sim.ts";
+import { canRepair, fairValue, kitNeedsController, kitPrice, money, ownedParts, partsValue, repairCost, storePrice, supplyCap, supplyLeft } from "../game/sim.ts";
 import { clock, game } from "../game/store.ts";
 import type { Slot } from "../game/types.ts";
 import type { Nav } from "./App.tsx";
-import { PartIcon, PartRow, Segmented, TierTag, condition, statLine } from "./bits.tsx";
+import { Deliveries, PartIcon, PartRow, SLOT_OPTIONS, Segmented, TierTag, condition, slotName, statLine } from "./bits.tsx";
 
-const SLOT_OPTIONS: { id: Slot; label: string }[] = [{ id: "gpu", label: "Miners" }, { id: "cooler", label: "Cooling" }, { id: "psu", label: "Power" }];
 const supplyText = (id: string) => { const cap = supplyCap(game.state, id); return cap === null ? "Unlimited" : `${supplyLeft(game.state, id)} of ${cap} left this season`; };
 
-export function StorePanel() {
-  const s = game.state, [slot, setSlot] = useState<Slot>("gpu"), drop = s.drop;
+export function StorePanel({ first }: { first: Slot }) {
+  const s = game.state, [slot, setSlot] = useState<Slot>(first), drop = s.drop, withController = kitNeedsController(s);
   return (
     <>
       <section aria-labelledby="drop-title">
@@ -29,18 +28,19 @@ export function StorePanel() {
         <h2 id="kits-title">Ready-built rigs</h2>
         <ul className="rows">
           {KITS.map((k) => {
-            const out = k.parts.find((p) => supplyLeft(s, p) <= 0), price = kitPrice(s, k);
+            const all = withController ? [...k.parts, k.controller] : k.parts, out = all.find((p) => supplyLeft(s, p) <= 0), price = kitPrice(s, k);
             return (
               <li className="row" key={k.id}>
                 <PartIcon model={k.parts[0]} />
-                <div className="row-main"><p className="row-title">{k.name}</p><p className="row-detail">{k.parts.map((p) => MODEL[p].name).join(", ")}</p></div>
+                <div className="row-main"><p className="row-title">{k.name}</p><p className="row-detail">{all.map((p) => MODEL[p].name).join(", ")}</p></div>
                 <div className="row-actions"><button type="button" disabled={!!out} onClick={() => game.act((q) => A.buyKit(q, k.id), "buy")}>{out ? "Sold out" : `Buy ${money(price)}`}</button></div>
               </li>
             );
           })}
         </ul>
-        {s.deliveries.length > 0 && <p className="note">{s.deliveries.length} on the way. Next arrives in {clock(s, Math.min(...s.deliveries.map((d) => d.eta)) - s.t)}.</p>}
+        <p className="note">{withController ? "Each comes with a controller, because none of yours has room." : "These connect to a controller you already have."}</p>
       </section>
+      <Deliveries />
       <section aria-labelledby="parts-title">
         <h2 id="parts-title">Parts</h2>
         <Segmented label="Part type" value={slot} options={SLOT_OPTIONS} onChange={setSlot} />
@@ -54,7 +54,7 @@ export function StorePanel() {
             );
           })}
         </ul>
-        <p className="note">New parts go to storage in the Workshop. Use Swap on a rig to buy and fit in one step.</p>
+        <p className="note">New parts go to storage in the Workshop. Use Swap on a rig to buy and fit in one step. Panels are sold under Power.</p>
       </section>
     </>
   );
@@ -74,7 +74,7 @@ export function MarketPanel({ nav }: { nav: Nav }) {
             {list.map((l) => {
               const p = l.parts[0], off = Math.round((l.price / Math.max(1, partsValue(s, l.parts)) - 1) * 100);
               return (
-                <PartRow key={l.id} model={p.model} detail={`${condition(p)}, from ${l.seller}`} note={<span className={off <= -10 ? "good" : ""}>{off === 0 ? "At the going rate" : `${Math.abs(off)}% ${off < 0 ? "under" : "over"} the going rate`}</span>}>
+                <PartRow key={l.id} model={p.model} detail={`${slotName(p)}, ${condition(p).toLowerCase()}, from ${l.seller}`} note={<span className={off <= -10 ? "good" : ""}>{off === 0 ? "At the going rate" : `${Math.abs(off)}% ${off < 0 ? "under" : "over"} the going rate`}</span>}>
                   <button type="button" onClick={() => game.act((q) => A.buyListing(q, l.id), "buy")}>Buy {money(l.price)}</button>
                 </PartRow>
               );
@@ -106,23 +106,32 @@ export function WorkshopPanel({ nav }: { nav: Nav }) {
   const s = game.state, owned = ownedParts(s), [target, setTarget] = useState("kraken");
   const recipe = RECIPES[MODEL[target].tier as keyof typeof RECIPES];
   const parts = s.parts.slice().sort((a, b) => MODEL[b.model].price - MODEL[a.model].price || b.cond - a.cond);
-  const junk = s.parts.filter((p) => p.cond <= 0);
+  const junk = s.parts.filter((p) => p.cond <= 0), problems = A.buildProblems(s, A.defaultPick(s));
   return (
     <>
       <section aria-labelledby="storage-title">
         <div className="split"><h2 id="storage-title">Storage</h2><p className="note">{s.scrap} scrap</p></div>
         {parts.length ? (
           <ul className="rows">
-            {parts.slice(0, 40).map((p) => (
-              <PartRow key={p.id} model={p.model} detail={condition(p)} note={`Worth about ${money(fairValue(s, p))}`}>
+            {parts.map((p) => (
+              <PartRow key={p.id} model={p.model} detail={<><strong>{slotName(p)}</strong>, {p.cond <= 0 ? <span className="bad">worn out</span> : condition(p).toLowerCase()}</>} note={`Worth about ${money(fairValue(s, p))}`}>
+                {["inverter", "battery"].includes(MODEL[p.model].slot)
+                  ? <button type="button" aria-label={`Connect ${MODEL[p.model].name}`} onClick={() => game.act((q) => A.connectSolar(q, p.id))}>Connect</button>
+                  : p.cond > 0 && <button type="button" aria-label={`Fit ${MODEL[p.model].name}`} onClick={() => nav.fit(p.id)}>Fit</button>}
+                {canRepair(p) && <button type="button" aria-label={`Repair ${money(repairCost(s, p))}, ${MODEL[p.model].name}`} onClick={() => game.act((q) => A.service(q, [p]), "buy")}>Repair {money(repairCost(s, p))}</button>}
                 <button type="button" aria-label={`Sell ${MODEL[p.model].name}`} onClick={() => nav.sellPart(p.id)}>Sell</button>
-                <button type="button" aria-label={`Scrap ${MODEL[p.model].name} for ${A.scrapYield(p)} scrap`} onClick={() => (["rare", "legendary"].includes(MODEL[p.model].tier) ? nav.confirmScrap(p.id) : game.act((q) => A.scrapPart(q, p.id)))}>Scrap +{A.scrapYield(p)}</button>
+                <button type="button" aria-label={`Scrap +${A.scrapYield(p)}, ${MODEL[p.model].name}`} onClick={() => (["rare", "legendary"].includes(MODEL[p.model].tier) ? nav.confirmScrap(p.id) : game.act((q) => A.scrapPart(q, p.id)))}>Scrap +{A.scrapYield(p)}</button>
               </PartRow>
             ))}
           </ul>
         ) : <p className="note">Nothing stored. Parts you buy or swap out land here.</p>}
+        <Deliveries />
+        <div>
+          <h3>Build status</h3>
+          {problems.length ? <ul className="problems">{problems.map((p) => <li key={p.id}>{p.text}</li>)}</ul> : <p className="good">You have everything for another rig.</p>}
+        </div>
         <div className="button-row">
-          {s.parts.length > 1 && <button type="button" onClick={() => game.act(A.assemble)}>Build a rig from the best parts</button>}
+          <button type="button" onClick={nav.build}>Build a rig from storage</button>
           {junk.length > 1 && <button type="button" onClick={() => game.act((q) => { for (const p of junk) A.scrapPart(q, p.id); return null; })}>Scrap {junk.length} worn-out parts</button>}
         </div>
       </section>

@@ -1,8 +1,10 @@
 import { FRY, HOT, LOCATION } from "../game/data.ts";
-import { ambient, dayPhase, hasEvent, rigStats } from "../game/sim.ts";
+import { cloudPhase } from "../game/power.ts";
+import { ambient, controllerIssue, dayPhase, hasEvent, rigStats } from "../game/sim.ts";
 import type { LocationId, RegionId, Rig, State } from "../game/types.ts";
 import { CAT, CAT_PAL, MINER, MINER_PAL, MINER_STEP, Pix, shade, stamp } from "./pix.ts";
-import { RIG_OX, RIG_OY, inkySprite, rigSprite } from "./sprites.ts";
+import { YARD, cloudSprite, roofPix, yardPix } from "./solar.ts";
+import { CTRL_OX, CTRL_OY, RIG_OX, RIG_OY, controllerSprite, inkySprite, rigSprite } from "./sprites.ts";
 
 interface Room { w: number; d: number; wall: number; cols: number; sx: number; sy: number; x0: number; y0: number }
 const ROOMS: Record<LocationId, Room> = {
@@ -120,6 +122,8 @@ export interface SceneApi { getState: () => State; onRig: (id: number) => void; 
 export class Scene {
   selected: number | null = null;
   animate = true;
+  /** Height in CSS pixels at the top that the power meter covers. The room is centred below it. */
+  inset = 0;
   private g: CanvasRenderingContext2D;
   private rooms = new Map<string, Pix>();
   private zoom = 0;
@@ -149,10 +153,16 @@ export class Scene {
     const dpr = window.devicePixelRatio || 1, w = Math.round(this.cv.clientWidth * dpr), h = Math.round(this.cv.clientHeight * dpr);
     if (w && h && (this.cv.width !== w || this.cv.height !== h)) { this.cv.width = w; this.cv.height = h; this.lastDraw = 0; }
   }
-  private fit(loc: LocationId): number {
-    const r = ROOMS[loc];
-    return Math.max(1, Math.min(Math.floor(this.cv.width / (r.w + r.d)), Math.floor(this.cv.height / ((r.w + r.d) / 2 + r.wall * 0.72))));
+  /** The room, plus the solar lot beside it once something stands there. */
+  private extent(loc: LocationId) {
+    const r = ROOMS[loc], s = this.api.getState(), yard = s.solar.arrays.some((a) => a.kind !== "roof") ? YARD[loc] : null, roof = s.solar.arrays.some((a) => a.kind === "roof");
+    return { w: r.w + (yard ? yard.w + 6 : 0), d: r.d, wall: r.wall + (roof ? 12 : 0) };
   }
+  private fit(loc: LocationId): number {
+    const r = this.extent(loc);
+    return Math.max(1, Math.min(Math.floor(this.cv.width / (r.w + r.d)), Math.floor((this.cv.height - this.top()) / ((r.w + r.d) / 2 + r.wall * 0.72))));
+  }
+  private top() { return Math.round(this.inset * (window.devicePixelRatio || 1)); }
   zoomBy(dir: number) {
     const loc = this.api.getState().location, base = this.fit(loc), dpr = window.devicePixelRatio || 1, old = base + this.zoom;
     const step = Math.max(1, Math.round(dpr));
@@ -205,12 +215,13 @@ export class Scene {
       if (!p) { p = paintRoom(loc, s.region, night); this.rooms.set(k, p); }
       return p;
     };
+    const ext = this.extent(loc);
     const S = Math.max(1, this.fit(loc) + this.zoom), W = this.cv.width, H = this.cv.height;
-    const roomW = (room.w + room.d) * S, roomH = ((room.w + room.d) / 2 + room.wall) * S;
+    const roomW = (ext.w + ext.d) * S, roomH = ((ext.w + ext.d) / 2 + ext.wall) * S;
     const lx = Math.max(roomW * 0.5, 40), ly = Math.max(roomH * 0.5, 40);
     this.pan.x = Math.max(-lx, Math.min(lx, this.pan.x)); this.pan.y = Math.max(-ly, Math.min(ly, this.pan.y));
     // (cx, cy) is where the room's back corner lands on screen
-    const cx = Math.round((W - roomW) / 2 + room.d * S + this.pan.x), cy = Math.round((H - roomH) / 2 + room.wall * S + this.pan.y + 5 * S);
+    const cx = Math.round((W - roomW) / 2 + room.d * S + this.pan.x), cy = Math.round((H + this.top() - roomH) / 2 + ext.wall * S + this.pan.y + 5 * S);
     this.view = { s: S, x: cx, y: cy };
     g.imageSmoothingEnabled = false;
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -222,6 +233,9 @@ export class Scene {
     const day = layer(false);
     img(day.cv, -day.ox, -day.oy);
     if (nightness > 0) img(layer(true).cv, -day.ox, -day.oy, nightness);
+    const dark = nightness > 0.5, yard = yardPix(s, GROUND[s.region], dark), roof = roofPix(s, room.w, dark);
+    if (yard) img(yard.cv, room.w - yard.ox, Math.floor(room.w / 2) - yard.oy);
+    if (roof) img(roof.cv, -roof.ox, -room.wall - roof.oy);
     if (loc === "datacenter") { g.globalAlpha = 0.5; for (let i = 0; i < 10; i++) { const x = 22 + ((this.time * 60 + i * 137) % 400), y = 28 + i * 29; this.unitDot(x, y, 0, 6, "#e4d9ff"); } g.globalAlpha = 1; }
 
     this.hits = [];
@@ -237,6 +251,21 @@ export class Scene {
         this.hits.push({ kind: "slot", id: q.i, x: cx + (ax - 13) * S, y: cy + ay * S, w: 37 * S, h: 19 * S });
       }
     }
+    // Controllers stand along the front edge. The selected rig shows the cable to its own
+    const cy0 = room.d - 15, fitted = s.controllers.slice(0, Math.max(1, Math.floor((room.w - 22) / 18))), mine = s.rigs.find((r) => r.id === this.selected);
+    fitted.forEach((c, i) => {
+      const x = room.w - 20 - i * 18, up = !controllerIssue(c);
+      if (mine?.ctrl === c.id) {
+        const r = slotPos(loc, mine.slot), y0 = r.y + 17, c0 = up ? "#b9a2ff" : "#ff5a68";
+        for (let y = y0; y < cy0 + 4; y++) if ((y + Math.floor(this.time * 8)) % 4 < 2 || !up) this.unitDotY(x + 7, y, 0, 1, c0);
+        for (let q = Math.min(r.x + 12, x + 7); q <= Math.max(r.x + 12, x + 7); q++) if ((q + Math.floor(this.time * 8)) % 4 < 2 || !up) this.unitDot(q, y0, 0, 1, c0);
+      }
+      items.push({ depth: x + cy0 + 14, draw: () => {
+        const ax = x - cy0, ay = Math.floor((x + cy0) / 2);
+        img(controllerSprite(c.part.model, up, up ? Math.floor(this.time * 5 + c.id) % 8 : 0), ax - CTRL_OX, ay - CTRL_OY);
+        if (!up) this.marker(ax, ay - 38, "#ff5a68", dt);
+      } });
+    });
     // The miner strolls along the front aisle
     const wk = this.walker;
     if (dt) { if (wk.wait > 0) wk.wait -= dt; else { const d = wk.to - wk.x, v = (22 / room.w) * dt; if (Math.abs(d) < v) { wk.wait = 1 + Math.random() * 4; wk.to = 0.08 + Math.random() * 0.8; } else wk.x += Math.sign(d) * v; } }
@@ -257,14 +286,16 @@ export class Scene {
     g.globalAlpha = 1;
     this.puffs = this.puffs.filter((f) => f.life > 0).slice(-160);
 
+    this.drawSky(s, room, ext, !!yard, !!roof, dark, img);
+
     // Weather and blackouts tint the room only; the page colour goes in behind afterwards
     g.globalCompositeOperation = "source-atop";
     if (s.outage && s.outage.type !== "breaker") { g.fillStyle = "rgba(8,6,20,0.5)"; g.fillRect(0, 0, W, H); }
     if (hasEvent(s, "heatwave")) { g.fillStyle = "rgba(255,120,40,0.16)"; g.fillRect(0, 0, W, H); }
     g.globalCompositeOperation = "destination-over"; g.fillStyle = "#0f0e12"; g.fillRect(0, 0, W, H);
     g.globalCompositeOperation = "source-over";
-    if (hasEvent(s, "sandstorm") || hasEvent(s, "eruption") || hasEvent(s, "blizzard")) {
-      g.fillStyle = hasEvent(s, "blizzard") ? "rgba(255,255,255,0.75)" : hasEvent(s, "eruption") ? "rgba(90,80,90,0.8)" : "rgba(230,180,110,0.6)";
+    if (hasEvent(s, "sandstorm") || hasEvent(s, "eruption") || hasEvent(s, "blizzard") || hasEvent(s, "snow")) {
+      g.fillStyle = hasEvent(s, "blizzard") || hasEvent(s, "snow") ? "rgba(255,255,255,0.75)" : hasEvent(s, "eruption") ? "rgba(90,80,90,0.8)" : "rgba(230,180,110,0.6)";
       for (let i = 0; i < 70; i++) g.fillRect((i * 131 + this.time * 240) % W, (i * 79 + this.time * 60) % H, 2 * S, S);
     }
   }
@@ -289,10 +320,37 @@ export class Scene {
     }
     // A marker above any rig that needs attention
     const need = !x.running && !s.outage ? "#ffc653" : hot ? "#ff5a68" : x.overloaded ? "#ffc653" : "";
-    if (need) {
-      const by = ay - 44 + (dt ? Math.round(Math.sin(this.time * 4)) : 0), g = this.g, px = this.view.x + (ax + 3) * S, py = this.view.y + by * S;
-      g.fillStyle = "#0f0e12"; g.fillRect(px - S, py - S, 5 * S, 11 * S); g.fillStyle = need; g.fillRect(px, py, 3 * S, 5 * S); g.fillRect(px, py + 7 * S, 3 * S, 2 * S);
+    if (need) this.marker(ax + 3, ay - 44, need, dt);
+  }
+  private marker(ax: number, ay: number, c: string, dt: number) {
+    const S = this.view.s, g = this.g, px = this.view.x + ax * S, py = this.view.y + (ay + (dt ? Math.round(Math.sin(this.time * 4)) : 0)) * S;
+    g.fillStyle = "#0f0e12"; g.fillRect(px - S, py - S, 5 * S, 11 * S); g.fillStyle = c; g.fillRect(px, py, 3 * S, 5 * S); g.fillRect(px, py + 7 * S, 3 * S, 2 * S);
+  }
+  /** Clouds cross the site on the same clock as the solar output, so the meter dips as the leading cloud passes over the panels. */
+  private drawSky(s: State, room: Room, ext: { w: number; d: number; wall: number }, yard: boolean, roof: boolean, night: boolean, img: (cv: HTMLCanvasElement, x: number, y: number, a?: number) => void) {
+    const cover = s.sky.cover, g = this.g, { s: S, x: cx, y: cy } = this.view;
+    if (cover < 0.04) return;
+    const y = YARD[s.location], phase = this.animate ? cloudPhase(s) : 0.5, storm = cover > 0.75, alpha = Math.min(0.94, cover * 2);
+    // Where the panels are: the lot, the roof, or the middle of the room
+    const tx = yard && y ? room.w + y.w / 2 - y.d / 2 : roof ? room.w / 2 : (ext.w - ext.d) / 2;
+    const ty = yard && y ? (room.w + y.w / 2 + y.d / 2) / 2 : roof ? room.w / 4 - room.wall - 4 : (ext.w + ext.d) / 4 - room.wall * 0.5;
+    const span = Math.max(190, (ext.w + ext.d) * 0.95), lift = yard ? 48 : 22;
+    const pack = [[0, 0, 0], [0.36, -16, 1], [0.7, 9, 2], ...(storm || ext.w > 250 ? [[0.18, 22, 1], [0.54, -28, 0], [0.86, -6, 2]] : [])];
+    const at = pack.map(([shift, dy, shape]) => { const q = (phase + shift) % 1; return { x: tx + (q - 0.5) * span, y: ty + dy + (q - 0.5) * span * (yard ? 0.3 : 0.18), shape, a: alpha * Math.min(1, q * 7, (1 - q) * 7) * Math.max(0.3, Math.min(1, 1.5 - Math.abs(q - 0.5) * 3)) }; });
+    // Shadows first, on whatever lies below. Only over things already drawn
+    g.globalCompositeOperation = "source-atop";
+    for (const c of at) this.glow(Math.round(c.x), Math.round(c.y + (yard ? 14 : 10)), 34, "8,6,24", c.a * 0.55);
+    g.globalCompositeOperation = "source-over";
+    for (const c of at) if (c.a > 0.03) img(cloudSprite(c.shape, storm, night), Math.round(c.x) - 38, Math.round(c.y) - lift - 17, c.a);
+    if (!storm || !this.animate) return;
+    g.fillStyle = "rgba(170,190,255,0.5)";
+    for (let i = 0; i < 90; i++) { const rx = tx + (((i * 47) % 100) / 100 - 0.5) * span, fall = (i * 31 + this.time * 170) % 90; g.fillRect(cx + Math.round(rx - fall * 0.2) * S, cy + Math.round(ty - lift + 8 + fall) * S, S, 4 * S); }
+    if (hasEvent(s, "lightning") && this.time % 3.2 < 0.35) {
+      let bx = tx + 10, by = ty - lift + 8;
+      g.fillStyle = "#ffe28a";
+      for (let i = 0; i < 9; i++) { g.fillRect(cx + Math.round(bx) * S, cy + Math.round(by) * S, 2 * S, 6 * S); bx += i % 2 ? 4 : -5; by += 6; }
     }
+    if (hasEvent(s, "hail")) { g.fillStyle = "#ffffff"; for (let i = 0; i < 40; i++) { const rx = tx + (((i * 61) % 100) / 100 - 0.5) * span, fall = (i * 23 + this.time * 210) % 80; g.fillRect(cx + Math.round(rx) * S, cy + Math.round(ty - lift + 10 + fall) * S, 2 * S, 2 * S); } }
   }
 
   private unitDot(x: number, y: number, z: number, w: number, c: string) {

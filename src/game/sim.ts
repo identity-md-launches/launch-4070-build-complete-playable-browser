@@ -1,9 +1,11 @@
 import {
   DAY, FRY, GOALS, HOT, KITS, KIT_DISCOUNT, LOCATION, LOCATIONS, MARKET_FEE, MODEL, MODELS, MODES, REGION,
-  RENT_PERIOD, REWARD_PER_PLAYER, SEASONS, START_CASH, START_PRICE, TIERS, WATT_PRICE, rivalName,
+  RENT_PERIOD, REPAIR_FLOOR, REWARD_PER_PLAYER, SEASONS, START_CASH, START_PRICE, TIERS, WATT_PRICE, rivalName,
 } from "./data.ts";
 import { finishHeatwave, triggerEvent, expireChoice } from "./events.ts";
-import type { EventType, Listing, LogEntry, Part, Rig, Rival, SeasonKind, State } from "./types.ts";
+import { powerFlow, sellRate, siteValue, stepPower, stepSky } from "./power.ts";
+import type { Flow } from "./power.ts";
+import type { Controller, EventType, Listing, LogEntry, Part, Rig, RigSlot, Rival, SeasonKind, State } from "./types.ts";
 
 /* ---------- random and small helpers ---------- */
 
@@ -56,10 +58,11 @@ export const mint = (s: State, model: string, cond = 100): Part => {
 export function createSeason(kind: SeasonKind, season: number, players = 100, seed = Date.now() & 0x7fffffff, now = Date.now()): State {
   const def = SEASONS[kind];
   const s: State = {
-    v: 1, seed, nextId: 1, season, kind, players, startedAt: now, savedAt: now, t: 0, length: def.real * def.pace, ended: false, openingDone: false,
+    v: 2, seed, nextId: 1, season, kind, players, startedAt: now, savedAt: now, t: 0, length: def.real * def.pace, ended: false, openingDone: false,
     cash: START_CASH, blots: 0, autoSell: true, autoService: false, insured: false, scrap: 0, minedTotal: 0, feeBurned: 0,
     location: "bedroom", region: "hometown", movedAt: 0, rentDue: RENT_PERIOD, arrears: 0, missed: 0,
-    rigs: [], parts: [], deliveries: [],
+    rigs: [], parts: [], deliveries: [], controllers: [],
+    solar: { arrays: [], inverters: [], batteries: [], stored: 0, saved: 0, sold: 0 }, protect: {}, sky: { type: "sunny", until: 90 * def.events, cover: 0 },
     price: START_PRICE, drift: 0, shock: 0, halvings: 0, history: [START_PRICE],
     minted: {}, rivalOwned: {}, rivals: [], listings: [], drop: null, nextDrop: 150,
     active: [], choice: null, nextEvent: 100 * def.events, outage: null, inky: null, legendaryDrops: 0, powerDealUntil: 0,
@@ -68,7 +71,7 @@ export function createSeason(kind: SeasonKind, season: number, players = 100, se
   s.rigs.push({
     id: s.nextId++, slot: 0, name: "Inky Starter Rig",
     gpu: makePart(s, "rustbucket", 72, true), cooler: makePart(s, "boxfan", 68, true), psu: makePart(s, "crackly", 80, true),
-    mode: "normal", on: true, temp: 60, downUntil: 0, downReason: "",
+    ctrl: installController(s, makePart(s, "laptop", 75, true)).id, mode: "normal", on: true, temp: 60, downUntil: 0, downReason: "",
   });
   // Every rival opens with the same starter rig and the same cash as the player.
   for (let i = 0; i < players - 1; i++) {
@@ -78,6 +81,67 @@ export function createSeason(kind: SeasonKind, season: number, players = 100, se
   for (let i = 0; i < 7; i++) addRivalListing(s);
   log(s, `Season ${season} is open. All ${players} miners start with the same Inky Starter Rig.`);
   return s;
+}
+
+/* ---------- controllers ---------- */
+
+/** Stands in for "a controller that works" when previewing a rig. */
+export const ANY_CONTROLLER = -1;
+export const controllerOf = (s: State, r: Rig): Controller | null => (r.ctrl === null ? null : s.controllers.find((c) => c.id === r.ctrl) ?? null);
+export const rigsOn = (s: State, c: Controller): Rig[] => s.rigs.filter((r) => r.ctrl === c.id);
+export const capacityOf = (c: Controller): number => MODEL[c.part.model].rigs!;
+export const freeOn = (s: State, c: Controller): number => Math.max(0, capacityOf(c) - rigsOn(s, c).length);
+export const isProtected = (c: Controller): boolean => c.firewall || !!MODEL[c.part.model].shield;
+/** Why a controller is not running its rigs, or an empty string when it is. */
+export const controllerIssue = (c: Controller): string => (c.part.cond <= 0 ? "Controller is worn out" : c.down ? `Controller offline: ${c.down.toLowerCase()}` : "");
+/** The best installed controller with room for one more rig. Working ones come first, then those that restart by themselves. */
+export const openController = (s: State): Controller | null =>
+  s.controllers.filter((c) => c.part.cond > 0 && freeOn(s, c) > 0)
+    .sort((a, b) => Number(!!a.down) - Number(!!b.down) || (MODEL[a.part.model].crash! - MODEL[b.part.model].crash!) || a.id - b.id)[0] ?? null;
+export function installController(s: State, part: Part): Controller {
+  const base = MODEL[part.model].name, same = s.controllers.filter((c) => c.part.model === part.model).map((c) => c.name);
+  let name = base;
+  for (let i = 2; same.includes(name); i++) name = `${base} ${i}`;
+  const c: Controller = { id: s.nextId++, name, part, down: "", until: 0, firewall: false };
+  s.controllers.push(c);
+  return c;
+}
+const rigCount = (n: number) => `${n} rig${n === 1 ? "" : "s"}`;
+/** Take a controller offline. It comes back by itself when its model can restart, otherwise it waits for a reboot. */
+export function dropController(s: State, c: Controller, reason: string, lockFor = 0) {
+  const m = MODEL[c.part.model], k = SEASONS[s.kind].events, n = rigsOn(s, c).length;
+  c.down = reason;
+  c.until = lockFor || m.restart ? s.t + lockFor + (m.restart ?? 0) * k : 0;
+  const back = m.restart ? "It restarts by itself." : "They stay off until you reboot it.";
+  log(s, `${c.name} ${reason === "Hacked" ? "was hacked" : "crashed"}: ${rigCount(n)} offline. ${back}`, "bad");
+}
+function stepControllers(s: State, dt: number, live: boolean) {
+  const k = SEASONS[s.kind].events;
+  for (const c of s.controllers) {
+    const m = MODEL[c.part.model];
+    if (c.down) {
+      if (m.restart && c.until <= s.t) { c.down = ""; c.until = 0; log(s, `${c.name} is back online.`, "good"); }
+      continue;
+    }
+    if (c.part.cond <= 0 || s.outage || !s.rigs.some((r) => r.ctrl === c.id && r.on)) continue;
+    c.part.cond = Math.max(0, c.part.cond - (dt * 60) / TIERS[m.tier].life);
+    if (c.part.cond === 0) { log(s, `${c.name} wore out: ${rigCount(rigsOn(s, c).length)} stopped. Repair it or connect another controller.`, "bad"); continue; }
+    // Worn machines crash up to three times as often. Nobody is there to reboot while you are away, so crashes are rarer then.
+    if (chance(s, (m.crash! * (1 + (2 * (100 - c.part.cond)) / 100) * (live ? 1 : 0.25)) / k, dt)) dropController(s, c, "Crashed");
+  }
+}
+/** Seconds until each part of a rig fails at the current pace. */
+export function partLives(s: State, r: Rig, amb = ambient(s)): { part: Part; rig: Rig; seconds: number }[] {
+  const x = rigStats(s, r, amb);
+  if (!x.running) return [];
+  const w = wearRates(s, r, x);
+  return (["gpu", "cooler", "psu"] as RigSlot[]).flatMap((slot) => (r[slot] && r[slot]!.cond > 0 ? [{ part: r[slot]!, rig: r, seconds: r[slot]!.cond / w[slot] }] : []));
+}
+/** Failures the mining OS can see coming on the rigs it runs, soonest first. */
+export function predictions(s: State, within = 900 * SEASONS[s.kind].events) {
+  const ids = s.controllers.filter((c) => MODEL[c.part.model].predicts && !controllerIssue(c)).map((c) => c.id), amb = ambient(s);
+  if (!ids.length) return [];
+  return s.rigs.filter((r) => r.ctrl !== null && ids.includes(r.ctrl)).flatMap((r) => partLives(s, r, amb)).filter((x) => x.seconds < within).sort((a, b) => a.seconds - b.seconds);
 }
 
 /* ---------- derived numbers ---------- */
@@ -109,6 +173,9 @@ export function rigStats(s: State, r: Rig, amb = ambient(s)): RigStats {
   if (!r.psu) return { ...off, issue: "No power supply" };
   if (r.gpu.cond <= 0) return { ...off, issue: "Miner is dead" };
   if (r.psu.cond <= 0) return { ...off, issue: "Power supply is dead" };
+  const ctrl = r.ctrl === ANY_CONTROLLER ? null : controllerOf(s, r);
+  if (!ctrl && r.ctrl !== ANY_CONTROLLER) return { ...off, issue: "No controller" };
+  const offline = ctrl ? controllerIssue(ctrl) : "";
   const g = MODEL[r.gpu.model], p = MODEL[r.psu.model], c = r.cooler && r.cooler.cond > 0 ? MODEL[r.cooler.model] : null;
   const mode = MODES[r.mode];
   const draw = g.watts! * mode.watts + (c ? c.watts! : 0);
@@ -116,7 +183,7 @@ export function rigStats(s: State, r: Rig, amb = ambient(s)): RigStats {
   const load = draw / cap;
   const cool = c ? c.cool! * (0.55 + (0.45 * r.cooler!.cond) / 100) : 4;
   const target = Math.min(140, amb + (60 * g.heat! * mode.heat) / cool);
-  const issueOff = !r.on ? "Switched off" : s.outage ? s.outage.reason : r.downUntil > s.t ? r.downReason : "";
+  const issueOff = !r.on ? "Switched off" : s.outage ? s.outage.reason : r.downUntil > s.t ? r.downReason : offline;
   if (issueOff) return { ...off, load, issue: issueOff };
   const hot = r.temp > HOT, overloaded = load > 1;
   const recalled = s.active.some((e) => e.type === "recall" && e.until > s.t && e.model === r.gpu!.model);
@@ -129,12 +196,17 @@ export function rigStats(s: State, r: Rig, amb = ambient(s)): RigStats {
 
 /** What a rig would do with a different part fitted and the power on. */
 export function preview(s: State, r: Rig, p: Part): RigStats {
-  const slot = MODEL[p.model].slot, now = { ...r, [slot]: p, on: true, downUntil: 0, temp: 0 };
+  const slot = MODEL[p.model].slot, now = { ...r, ...(slot === "controller" ? {} : { [slot]: p }), ctrl: ANY_CONTROLLER, on: true, downUntil: 0, temp: 0 };
   return rigStats({ ...s, outage: null }, now);
 }
 
 export interface Totals {
-  hash: number; watts: number; net: number; share: number; coins: number; gross: number; power: number; rent: number; profit: number; perHash: number; difficulty: number;
+  hash: number; watts: number; net: number; share: number; coins: number; gross: number; power: number; rent: number; sold: number; flow: Flow; profit: number; perHash: number; difficulty: number;
+}
+/** What one rig earns each second at grid power prices, counting the share it takes from the rest of the network. */
+export function rigProfit(s: State, x: RigStats, extra = true): number {
+  const t = totals(s), net = extra ? t.net + x.hash : t.net;
+  return (reward(s) * s.price * x.hash) / net - x.watts * WATT_PRICE * powerRate(s);
 }
 export function totals(s: State): Totals {
   const amb = ambient(s);
@@ -144,18 +216,19 @@ export function totals(s: State): Totals {
   const net = Math.max(1, hash + rivals);
   const coins = (reward(s) * hash) / net;
   const gross = coins * s.price;
-  const power = watts * WATT_PRICE * powerRate(s);
+  const flow = powerFlow(s, watts), power = flow.grid * WATT_PRICE * powerRate(s), sold = flow.sold * sellRate(s);
   const rent = rentAmount(s) / RENT_PERIOD;
   return {
-    hash, watts, net, share: hash / net, coins, gross, power, rent, profit: gross - power - rent,
+    hash, watts, net, share: hash / net, coins, gross, power, rent, sold, flow, profit: gross + sold - power - rent,
     perHash: (reward(s) * s.price) / net, difficulty: net / (s.players * 10),
   };
 }
 export function rentAmount(s: State): number {
   const l = LOCATION[s.location];
-  const insurance = s.insured ? l.rent * 0.12 : 0;
-  return l.rent * REGION[s.region].rent + insurance;
+  return l.rent * REGION[s.region].rent + (s.insured ? premium(s) : 0);
 }
+/** Theft and weather insurance, paid with the rent. */
+export const premium = (s: State) => Math.round(Math.max(8, LOCATION[s.location].rent * 0.12) + s.solar.arrays.reduce((a, x) => a + x.paid, 0) * 0.0015);
 
 const storeMult = (s: State) => (hasEvent(s, "tariff") ? 1.35 : 1) * (s.region === "neon" ? 0.9 : 1);
 export function storePrice(s: State, model: string): number {
@@ -163,7 +236,10 @@ export function storePrice(s: State, model: string): number {
   return Math.round(m.price * storeMult(s) * (m.slot === "gpu" && hasEvent(s, "shortage") ? 1.5 : 1));
 }
 export const kitPrice = (s: State, kit: (typeof KITS)[number]) =>
-  Math.round(kit.parts.reduce((a, p) => a + storePrice(s, p), 0) * KIT_DISCOUNT);
+  Math.round([...kit.parts, ...(kitNeedsController(s) ? [kit.controller] : [])].reduce((a, p) => a + storePrice(s, p), 0) * KIT_DISCOUNT);
+/** Kits bring their own controller unless an installed one has room, counting kits already on the way. */
+export const kitNeedsController = (s: State) =>
+  s.controllers.reduce((a, c) => a + (c.part.cond > 0 ? freeOn(s, c) : 0), 0) <= s.deliveries.filter((d) => d.kit && !d.parts.some((p) => MODEL[p.model].slot === "controller")).length;
 
 /** Going rate on the player marketplace: condition plus how much of the supply is gone. */
 export function fairValue(s: State, p: Part): number {
@@ -176,12 +252,12 @@ export function fairValue(s: State, p: Part): number {
 export const partsValue = (s: State, parts: Part[]) => parts.reduce((a, p) => a + fairValue(s, p), 0);
 export const rigParts = (r: Rig): Part[] => [r.gpu, r.cooler, r.psu].filter((p): p is Part => !!p);
 export const ownedParts = (s: State): Part[] => [
-  ...s.parts, ...s.rigs.flatMap(rigParts), ...s.deliveries.flatMap((d) => d.parts), ...s.listings.filter((l) => l.mine).flatMap((l) => l.parts),
+  ...s.parts, ...s.rigs.flatMap(rigParts), ...s.controllers.map((c) => c.part), ...s.solar.inverters, ...s.solar.batteries, ...s.deliveries.flatMap((d) => d.parts), ...s.listings.filter((l) => l.mine).flatMap((l) => l.parts),
 ];
 export function netWorth(s: State): number {
   const l = LOCATION[s.location];
   const property = l.owned ? l.setup * 0.85 : l.deposit;
-  return s.cash + s.blots * s.price + partsValue(s, ownedParts(s)) * 0.9 + property - s.arrears;
+  return s.cash + s.blots * s.price + partsValue(s, ownedParts(s)) * 0.9 + property + siteValue(s) - s.arrears;
 }
 /** Rivals are modelled as one hashrate figure; hardware resells at about $9 per MH/s. */
 export const rivalWorth = (r: Rival) => r.cash + r.hash * 9;
@@ -196,20 +272,23 @@ export function rank(s: State): number {
   const w = netWorth(s);
   return 1 + s.rivals.filter((r) => rivalWorth(r) > w).length;
 }
-export const repairCost = (s: State, p: Part): number => Math.ceil(storePrice(s, p.model) * 0.3 * Math.max(0, (p.max - 8 - p.cond) / 100) + 1);
-export const canRepair = (p: Part) => p.max > 44 && p.max - 8 - p.cond > 4;
+export const repairCost = (s: State, p: Part): number => Math.ceil(storePrice(s, p.model) * 0.3 * Math.max(0, (repairedTo(p) - p.cond) / 100) + 1);
+/** Each repair lowers the best condition a part can reach, down to a floor, so even a part at 0% can work again. */
+export const repairedTo = (p: Part): number => Math.max(REPAIR_FLOOR, p.max - 8);
+export const canRepair = (p: Part) => repairedTo(p) - p.cond > 4;
 export function repair(s: State, p: Part, mult = 1): boolean {
   const cost = repairCost(s, p) * mult;
   if (!canRepair(p) || s.cash < cost) return false;
   s.cash -= cost;
-  p.max -= 8;
+  p.max = repairedTo(p);
   p.cond = p.max;
+  delete p.warned;
   return true;
 }
 /** A cheap way back when there is nothing left to mine with, sell or spend. */
 export const isStranded = (s: State) =>
   s.cash + s.blots * s.price < 60 && !s.deliveries.length && !s.listings.some((l) => l.mine) && !s.parts.some((p) => p.cond > 0 && MODEL[p.model].slot === "gpu") &&
-  !s.rigs.some((r) => r.gpu && r.gpu.cond > 0 && r.psu && r.psu.cond > 0);
+  !s.rigs.some((r) => r.gpu && r.gpu.cond > 0 && r.psu && r.psu.cond > 0 && (controllerOf(s, r)?.part.cond ?? 0) > 0);
 
 /* ---------- awards ---------- */
 
@@ -240,6 +319,8 @@ function checkGoals(s: State, t: Totals) {
     rigs50: running >= 50,
     datacenter: s.location === "datacenter",
     mined: s.minedTotal >= 60000,
+    solar: t.flow.used > 0,
+    online: running >= 40 && s.controllers.every((c) => !rigsOn(s, c).length || (!controllerIssue(c) && isProtected(c))) && s.rigs.every((r) => controllerOf(s, r)),
   };
   for (const g of GOALS) if (!done(g.id) && hit[g.id]) completeGoal(s, g.id);
 }
@@ -249,10 +330,10 @@ export function completeGoal(s: State, id: string) {
   s.goals.push(id);
   const why = `Goal met, ${g.text.charAt(0).toLowerCase()}${g.text.slice(1)}`;
   const cash: Record<string, number> = { upgrade: 60, business: 800, hash500: 2500 };
-  const scrap: Record<string, number> = { garage: 20, hash100: 60, warehouse: 250 };
+  const scrap: Record<string, number> = { garage: 20, solar: 40, hash100: 60, warehouse: 250 };
   if (cash[id]) { s.cash += cash[id]; log(s, `${why}: +${g.reward}.`, "good"); }
   else if (scrap[id]) { s.scrap += scrap[id]; log(s, `${why}: +${g.reward}.`, "good"); }
-  else award(s, { cool: "molten", rigs50: "frostbite", datacenter: "socket", mined: "eye" }[id]!, why);
+  else award(s, { cool: "molten", rigs50: "frostbite", datacenter: "socket", mined: "eye", online: "hive" }[id]!, why);
 }
 
 /* ---------- market ---------- */
@@ -380,6 +461,15 @@ function stepDrops(s: State, dt: number) {
   }
 }
 
+/* ---------- wear ---------- */
+
+/** Condition points each part of a running rig loses per second. */
+function wearRates(s: State, r: Rig, x: RigStats): Record<RigSlot, number> {
+  const heat = clamp((r.temp - 30) / 40, 0.5, 1.6) * (r.temp > HOT ? 2.2 : 1), sand = hasEvent(s, "sandstorm") ? (s.protect.enclosure !== undefined ? 1.2 : 3) : 1;
+  const w = MODES[r.mode].wear * REGION[s.region].wear * sand * 100, life = (p: Part | null) => (p ? TIERS[MODEL[p.model].tier].life : 1);
+  return { gpu: (w * heat) / life(r.gpu), cooler: (w * 1.1) / life(r.cooler), psu: (w * (x.overloaded ? 6 : 0.7)) / life(r.psu) };
+}
+
 /* ---------- main step ---------- */
 
 export const HALVING_POINTS = [0.25, 0.5, 0.75];
@@ -400,7 +490,8 @@ export function step(s: State, dt: number, live = true) {
   if (s.ended) return;
   dt = Math.min(dt, s.length - s.t);
   s.t += dt;
-  const k = SEASONS[s.kind].events, loc = LOCATION[s.location], region = REGION[s.region];
+  const k = SEASONS[s.kind].events, loc = LOCATION[s.location];
+  stepSky(s, dt, live);
 
   // Price: a slow trend that climbs with adoption and after each halving, noise around it, and event shocks that fade.
   const since = s.halvings ? s.t / s.length - HALVING_POINTS[s.halvings - 1] : 0;
@@ -434,7 +525,8 @@ export function step(s: State, dt: number, live = true) {
   }
   for (const d of [...s.deliveries]) if (d.eta <= s.t) receive(s, d);
 
-  // Rigs
+  // Controllers, then the rigs they run
+  stepControllers(s, dt, live);
   const amb = ambient(s);
   let hash = 0, watts = 0;
   for (const r of s.rigs) {
@@ -444,17 +536,13 @@ export function step(s: State, dt: number, live = true) {
     r.temp += ((x.running ? x.target : amb) - r.temp) * (1 - Math.exp(-dt / (12 * Math.sqrt(k))));
     if (r.downUntil && r.downUntil <= s.t) { r.downUntil = 0; r.downReason = ""; }
     if (!x.running) continue;
-    const mode = MODES[r.mode];
-    const heatWear = clamp((r.temp - 30) / 40, 0.5, 1.6) * (r.temp > HOT ? 2.2 : 1);
-    const w = mode.wear * region.wear * (hasEvent(s, "sandstorm") ? 3 : 1) * dt * 100;
-    const wear = (p: Part | null, m: number) => {
-      if (!p || p.cond <= 0) return;
-      p.cond = Math.max(0, p.cond - (w * m) / TIERS[MODEL[p.model].tier].life);
-      if (p.cond === 0) log(s, `${MODEL[p.model].name} in ${r.name} wore out. Swap it or scrap it.`, "bad");
-    };
-    wear(r.gpu, heatWear);
-    wear(r.cooler, 1.1);
-    wear(r.psu, x.overloaded ? 6 : 0.7);
+    const wear = wearRates(s, r, x);
+    for (const slot of ["gpu", "cooler", "psu"] as RigSlot[]) {
+      const p = r[slot];
+      if (!p || p.cond <= 0) continue;
+      p.cond = Math.max(0, p.cond - wear[slot] * dt);
+      if (p.cond === 0) log(s, `${MODEL[p.model].name} in ${r.name} wore out. Repair it or swap it.`, "bad");
+    }
     if (r.temp > FRY && r.gpu && chance(s, 0.011 / k, dt)) {
       r.gpu.cond = Math.max(0, r.gpu.cond - range(s, 25, 45));
       r.gpu.max = Math.max(r.gpu.cond, r.gpu.max - 15);
@@ -467,7 +555,10 @@ export function step(s: State, dt: number, live = true) {
       r.downReason = "Power supply tripped";
       log(s, `${r.name} tripped its power supply. Fit a bigger one.`, "bad");
     }
-    if (s.autoService) for (const p of rigParts(r)) if (p.cond > 0 && p.cond < 38 && canRepair(p)) repair(s, p, 1.25);
+  }
+  if (s.autoService) {
+    const fitted = [...s.rigs.flatMap(rigParts), ...s.controllers.map((c) => c.part), ...s.solar.inverters, ...s.solar.batteries];
+    for (const p of fitted) if (p.cond > 0 && p.cond < 38 && canRepair(p)) repair(s, p, 1.25);
   }
 
   // Income and power
@@ -475,7 +566,7 @@ export function step(s: State, dt: number, live = true) {
   const coins = ((reward(s) * hash) / net) * dt;
   s.minedTotal += coins;
   if (s.autoSell) s.cash += coins * s.price; else s.blots += coins;
-  const bill = watts * WATT_PRICE * powerRate(s) * dt;
+  const bill = stepPower(s, watts, dt);
   if (s.cash >= bill) s.cash -= bill;
   else if (s.blots > 0) { sellBlots(s); s.cash = Math.max(0, s.cash - bill); log(s, "Sold your held blots to cover the power bill."); }
   else {
@@ -515,7 +606,7 @@ export function step(s: State, dt: number, live = true) {
   s.acc.rivals += dt;
   if (s.acc.rivals >= 10) { stepRivals(s, s.acc.rivals, net); s.acc.rivals = 0; }
   s.acc.market += dt;
-  if (s.acc.market >= 2) { stepMarket(s, s.acc.market); stepDrops(s, s.acc.market); s.acc.market = 0; checkGoals(s, totals(s)); }
+  if (s.acc.market >= 2) { stepMarket(s, s.acc.market); stepDrops(s, s.acc.market); s.acc.market = 0; checkGoals(s, totals(s)); warnFailures(s); }
   if (s.t >= s.nextEvent) {
     s.nextEvent = s.t + (live ? range(s, 95, 175) : range(s, 700, 1300)) * k;
     triggerEvent(s, live);
@@ -536,23 +627,35 @@ export function step(s: State, dt: number, live = true) {
   }
 }
 
+/** The mining OS warns once about each part that is about to fail. */
+function warnFailures(s: State) {
+  for (const x of predictions(s, 400 * SEASONS[s.kind].events)) {
+    if (x.part.warned) continue;
+    x.part.warned = true;
+    log(s, `Mining OS alert: ${MODEL[x.part.model].name} in ${x.rig.name} will fail soon. Repair it now to avoid downtime.`, "bad");
+  }
+}
+
 function evict(s: State) {
   const here = LOCATIONS.findIndex((l) => l.id === s.location);
   const deposit = LOCATION[s.location].deposit;
-  s.cash += Math.max(0, deposit - s.arrears);
+  s.cash += Math.max(0, deposit + siteValue(s) - s.arrears);
   s.arrears = 0; s.missed = 0;
   relocate(s, here > 1 ? "garage" : "bedroom", "hometown");
   s.rentDue = s.t + RENT_PERIOD;
   log(s, `Evicted after three missed payments. You are back in the ${LOCATION[s.location].name.toLowerCase()}, with extra rigs in storage.`, "bad");
 }
 
-/** Move everything; rigs that do not fit are taken apart into storage. */
+/** Move everything; rigs that do not fit are taken apart into storage. Panels and protection stay behind: the caller pays out `siteValue` first. */
 export function relocate(s: State, id: State["location"], region: State["region"]) {
   s.location = id;
   s.region = region;
   s.movedAt = s.t;
   s.outage = null;
   s.insured = false;
+  s.parts.push(...s.solar.inverters, ...s.solar.batteries);
+  s.solar = { ...s.solar, arrays: [], inverters: [], batteries: [], stored: 0 };
+  s.protect = {};
   const slots = LOCATION[id].slots;
   s.rigs.sort((a, b) => a.slot - b.slot);
   for (const r of s.rigs.slice(slots)) s.parts.push(...rigParts(r));
@@ -565,19 +668,26 @@ export function freeSlot(s: State): number {
   for (let i = 0; i < LOCATION[s.location].slots; i++) if (!used.has(i)) return i;
   return -1;
 }
-export function buildRig(s: State, parts: Part[], slot = freeSlot(s)): Rig | null {
+/** Build a rig. A controller among the parts is installed for it, otherwise it joins `ctrl` or any controller with room. */
+export function buildRig(s: State, parts: Part[], slot = freeSlot(s), ctrl: Controller | null = openController(s)): Rig | null {
   if (slot < 0) return null;
   const by = (k: string) => parts.find((p) => MODEL[p.model].slot === k) ?? null;
+  const own = by("controller");
+  if (own) ctrl = installController(s, own);
   const r: Rig = {
-    id: s.nextId++, slot, name: `Rig ${slot + 1}`, gpu: by("gpu"), cooler: by("cooler"), psu: by("psu"),
+    id: s.nextId++, slot, name: `Rig ${slot + 1}`, gpu: by("gpu"), cooler: by("cooler"), psu: by("psu"), ctrl: ctrl?.id ?? null,
     mode: "normal", on: true, temp: ambient(s), downUntil: 0, downReason: "",
   };
   s.rigs.push(r);
   return r;
 }
-export function receive(s: State, d: { id: number; parts: Part[]; kit: boolean }) {
+/** How many inverters, and how many batteries, one site can connect. */
+export const SOLAR_LIMIT = 6;
+export function receive(s: State, d: { id: number; parts: Part[]; kit: boolean; solar?: boolean }) {
   s.deliveries = s.deliveries.filter((x) => x.id !== d.id);
-  if (d.kit && freeSlot(s) >= 0) buildRig(s, d.parts);
-  else s.parts.push(...d.parts);
-  if ("eta" in d) log(s, `Delivery arrived: ${d.kit ? "a new rig" : MODEL[d.parts[0].model].name}.`, "good");
+  const built = d.kit && freeSlot(s) >= 0 && (d.parts.some((p) => MODEL[p.model].slot === "controller") || openController(s)) ? buildRig(s, d.parts) : null;
+  const list = d.solar ? (MODEL[d.parts[0].model].slot === "inverter" ? s.solar.inverters : s.solar.batteries) : null;
+  if (list && list.length < SOLAR_LIMIT) list.push(...d.parts);
+  else if (!built) s.parts.push(...d.parts);
+  if ("eta" in d) log(s, `Delivery arrived: ${d.kit ? (built ? "a new rig" : "a new rig, in parts. It is in storage until a slot and a controller are free") : MODEL[d.parts[0].model].name}.`, "good");
 }
